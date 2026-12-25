@@ -1,6 +1,7 @@
 mod display_actions;
 mod dwm;
 mod icon;
+mod keyboard;
 mod pages;
 pub mod paint;
 pub mod renderer;

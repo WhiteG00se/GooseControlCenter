@@ -7,19 +7,23 @@ use windows::Win32::System::Registry::{
 use windows::core::PCWSTR;
 
 use crate::display::to_wide;
+use crate::hotkey::Hotkey;
 
-/// Passed by the Windows autostart entry, so the app starts minimized.
+/// Passed by the Windows autostart entry, so the app starts in the tray.
 pub const AUTOSTART_ARG: &str = "--autostart";
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "GooseControlCenter";
 const KEY_START_WITH_WINDOWS: &str = "start_with_windows";
-const KEY_MINIMIZE_TO_TRAY: &str = "minimize_to_tray";
+const KEY_FOCUS_MODE: &str = "focus_mode";
+const KEY_DISPLAY_HOTKEY: &str = "display_config_hotkey";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
     pub start_with_windows: bool,
-    pub minimize_to_tray: bool,
+    pub focus_mode: bool,
+    /// Opens Display Config in focus mode.
+    pub display_hotkey: Option<Hotkey>,
 }
 
 impl Settings {
@@ -66,7 +70,8 @@ impl Settings {
             let on = value.trim() == "true";
             match key.trim() {
                 KEY_START_WITH_WINDOWS => out.start_with_windows = on,
-                KEY_MINIMIZE_TO_TRAY => out.minimize_to_tray = on,
+                KEY_FOCUS_MODE => out.focus_mode = on,
+                KEY_DISPLAY_HOTKEY => out.display_hotkey = Hotkey::parse(value),
                 _ => {}
             }
         }
@@ -75,8 +80,10 @@ impl Settings {
 
     fn serialize(&self) -> String {
         format!(
-            "{KEY_START_WITH_WINDOWS}={}\n{KEY_MINIMIZE_TO_TRAY}={}\n",
-            self.start_with_windows, self.minimize_to_tray
+            "{KEY_START_WITH_WINDOWS}={}\n{KEY_FOCUS_MODE}={}\n{KEY_DISPLAY_HOTKEY}={}\n",
+            self.start_with_windows,
+            self.focus_mode,
+            self.display_hotkey.map(Hotkey::serialize).unwrap_or_default()
         )
     }
 }
@@ -120,11 +127,16 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let s = Settings { start_with_windows: true, minimize_to_tray: false };
+        let s = Settings {
+            start_with_windows: true,
+            focus_mode: false,
+            display_hotkey: Hotkey::new(0, 0x78),
+        };
         assert_eq!(Settings::parse(&s.serialize()), s);
-        assert_eq!(Settings::parse("junk\nminimize_to_tray = true\r\n"), Settings {
-            start_with_windows: false,
-            minimize_to_tray: true,
-        });
+        assert_eq!(Settings::parse(&Settings::default().serialize()), Settings::default());
+        assert_eq!(
+            Settings::parse("junk\nfocus_mode = true\r\n"),
+            Settings { focus_mode: true, ..Settings::default() }
+        );
     }
 }

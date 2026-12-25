@@ -2,6 +2,7 @@ use super::pages::Page;
 use super::widgets::{DROPDOWN_MAX_VISIBLE, HitId, HitZone, OpenDropdown, Rect};
 use crate::display::brightness::{BrightnessEvent, BrightnessTarget, BrightnessWorker};
 use crate::display::{DisplayBackend, DisplayInfo, PendingRevert, VrrState};
+use crate::hotkey::Hotkey;
 use crate::settings::Settings;
 
 pub const REVERT_TIMEOUT_SECS: u64 = 15;
@@ -14,6 +15,11 @@ pub struct AppState {
     pub vrr: VrrState,
     pub pending_revert: Option<PendingRevert>,
     pub settings: Settings,
+    /// On top of other apps and not in the taskbar. The hotkey turns it on without saving it.
+    pub focus_mode: bool,
+    pub recording_hotkey: bool,
+    /// Restored if Windows rejects the hotkey recorded in its place.
+    pub replaced_hotkey: Option<Option<Hotkey>>,
     pub page: Page,
     pub advanced_expanded: bool,
     pub open_dropdown: Option<OpenDropdown>,
@@ -35,13 +41,17 @@ impl AppState {
         let backend = DisplayBackend::new();
         let displays = backend.enumerate_displays();
         let vrr = backend.query_vrr();
+        let settings = Settings::load();
         Self {
             backend,
             displays,
             selected_display: 0,
             vrr,
             pending_revert: None,
-            settings: Settings::load(),
+            settings,
+            focus_mode: settings.focus_mode,
+            recording_hotkey: false,
+            replaced_hotkey: None,
             page: Page::Home,
             advanced_expanded: false,
             open_dropdown: None,
@@ -229,6 +239,7 @@ impl AppState {
 
     pub fn handle_click(&mut self, x: f32, y: f32) -> ClickOutcome {
         let hit = self.hit_test(x, y);
+        let was_recording = std::mem::take(&mut self.recording_hotkey);
 
         // When a dropdown is open, clicking outside always dismisses it without activating underlying controls.
         if let Some(open) = self.open_dropdown {
@@ -247,13 +258,17 @@ impl AppState {
         }
 
         let Some(id) = hit else {
-            return ClickOutcome::None;
+            return if was_recording { ClickOutcome::Repaint } else { ClickOutcome::None };
         };
 
         match id {
             HitId::DropdownBackdrop => return ClickOutcome::None,
-            HitId::CloseButton => return ClickOutcome::Close,
             HitId::MinimizeButton => return ClickOutcome::Minimize,
+            HitId::FocusButton => {
+                self.focus_mode = !self.focus_mode;
+                self.change_settings(Settings { focus_mode: self.focus_mode, ..self.settings });
+                return ClickOutcome::ApplyFocusMode;
+            }
             HitId::BackButton => {
                 self.open_page(Page::Home);
                 return ClickOutcome::Resize;
@@ -266,10 +281,7 @@ impl AppState {
                 start_with_windows: !self.settings.start_with_windows,
                 ..self.settings
             }),
-            HitId::MinimizeToTrayToggle => self.change_settings(Settings {
-                minimize_to_tray: !self.settings.minimize_to_tray,
-                ..self.settings
-            }),
+            HitId::HotkeyButton => self.recording_hotkey = !was_recording,
             HitId::MonitorTab(idx) => {
                 if idx < self.displays.len() {
                     self.selected_display = idx;
@@ -400,10 +412,12 @@ impl AppState {
         self.page = page;
         self.scroll_y = 0.0;
         self.hovered = None;
+        self.open_dropdown = None;
+        self.recording_hotkey = false;
         self.clear_error();
     }
 
-    fn change_settings(&mut self, next: Settings) {
+    pub fn change_settings(&mut self, next: Settings) {
         match self.settings.change_to(next) {
             Ok(()) => self.clear_error(),
             Err(e) => self.set_error(e),
@@ -418,5 +432,5 @@ pub enum ClickOutcome {
     Resize,
     StartDrag,
     Minimize,
-    Close,
+    ApplyFocusMode,
 }

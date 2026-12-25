@@ -11,38 +11,40 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
+    GWLP_USERDATA, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
     KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SC_MINIMIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE,
-    SW_SHOW, SW_SHOWMINNOACTIVE, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND,
+    RegisterWindowMessageW, SC_MINIMIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
+    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use super::dwm::{apply_frosted_glass, centered_origin, primary_monitor_dpi, work_area_for};
-use super::pages::Page;
 use super::renderer::GlassRenderer;
 use super::state::{AppState, ClickOutcome, WINDOW_WIDTH_DIP};
 use super::tray::{self, TrayCommand, WM_APP_TRAY};
 use super::window_context::{
-    CLASS_NAME, WM_APP_DEFERRED_REFRESH, WM_APP_RESTORE, WindowContext, apply_resize_outside_borrow,
-    close, lparam_dip, minimize, restore, show_running_instance, window_size,
+    CLASS_NAME, WM_APP_DEACTIVATED, WM_APP_DEFERRED_REFRESH, WM_APP_RESTORE, WindowContext,
+    apply_dpi_change, apply_resize_outside_borrow, lparam_dip, minimize, restore, show,
+    show_running_instance, toggle_by_hotkey, window_size,
 };
 use crate::display::brightness::WM_APP_BRIGHTNESS;
+use crate::hotkey::pressed_modifiers;
 
 const TIMER_REVERT_ID: usize = 1;
 
 enum PostAction {
     None,
-    Close,
     Minimize,
+    ApplyFocusMode,
+    Hotkey,
     Restore,
     TrayMenu,
     Resize { recenter: bool },
@@ -140,6 +142,8 @@ fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
         viewport_h_dip,
         tracking_mouse: false,
         in_tray: false,
+        tray_icon_added: false,
+        applied_hotkey: None,
         was_minimized: false,
         taskbar_created_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
@@ -164,12 +168,11 @@ fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
         return Ok(());
     }
 
+    cell.borrow_mut().tray_icon_added = tray::add_icon(hwnd);
     if autostart {
-        minimize(hwnd, &cell, SW_SHOWMINNOACTIVE);
+        minimize(hwnd, &cell);
     } else {
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-        }
+        show(hwnd, &cell);
     }
     drop(cell);
     unsafe {
@@ -231,38 +234,23 @@ unsafe extern "system" fn wnd_proc(
     };
     let cell = rc.as_ref();
 
+    // Posted, because activation also changes briefly while the window itself is being updated.
+    if msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP_DEACTIVATED, WPARAM(0), LPARAM(0));
+        }
+    }
+
     if msg == WM_DPICHANGED {
         let new_dpi = ((wparam.0 & 0xFFFF) as u32).max(96) as f32;
         let suggested = unsafe { &*(lparam.0 as *const RECT) };
-        let (w_px, h_px) = {
-            let Ok(mut ctx) = cell.try_borrow_mut() else {
-                unsafe {
-                    let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
-                }
-                return LRESULT(0);
-            };
-            ctx.dpi = new_dpi;
-            let (w_px, h_px, vp) = ctx.compute_size(hwnd);
-            ctx.viewport_h_dip = vp;
-            (w_px, h_px)
-        };
-        let wa = work_area_for(hwnd);
-        let max_x = (wa.right - w_px).max(wa.left);
-        let max_y = (wa.bottom - h_px).max(wa.top);
-        let x = suggested.left.clamp(wa.left, max_x);
-        let y = suggested.top.clamp(wa.top, max_y);
-        unsafe {
-            let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        if let Ok(mut ctx) = cell.try_borrow_mut() {
-            ctx.resize_renderer(w_px as u32, h_px as u32, new_dpi);
-            let _ = ctx.redraw(hwnd);
-        }
+        apply_dpi_change(hwnd, cell, new_dpi, suggested);
         return LRESULT(0);
     }
 
     let mut post = PostAction::None;
     let mut handled_result: Option<LRESULT> = None;
+    let mut outcome = ClickOutcome::None;
 
     {
         let Ok(mut ctx) = cell.try_borrow_mut() else {
@@ -274,17 +262,17 @@ unsafe extern "system" fn wnd_proc(
             return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         };
 
+        let prev_revert = ctx.state.pending_revert.is_some();
+        let prev_err = ctx.state.error_text.is_some();
+
         match msg {
-            WM_SYSCOMMAND
-                if (wparam.0 & 0xFFF0) as u32 == SC_MINIMIZE
-                    && ctx.state.settings.minimize_to_tray =>
-            {
+            WM_SYSCOMMAND if (wparam.0 & 0xFFF0) as u32 == SC_MINIMIZE => {
                 post = PostAction::Minimize;
                 handled_result = Some(LRESULT(0));
             }
             // Alt+F4 or closing from the taskbar.
             WM_CLOSE => {
-                post = PostAction::Close;
+                post = PostAction::Minimize;
                 handled_result = Some(LRESULT(0));
             }
             WM_SIZE => {
@@ -391,36 +379,7 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = lparam_dip(lparam, ctx.dpi);
-                let prev_revert = ctx.state.pending_revert.is_some();
-                let prev_err = ctx.state.error_text.is_some();
-                match ctx.state.handle_click(x, y) {
-                    ClickOutcome::Close => post = PostAction::Close,
-                    ClickOutcome::Minimize => {
-                        ctx.state.hovered = None;
-                        let _ = ctx.redraw(hwnd);
-                        post = PostAction::Minimize;
-                    }
-                    ClickOutcome::StartDrag => {
-                        let resize = prev_err != ctx.state.error_text.is_some();
-                        if !resize {
-                            let _ = ctx.redraw(hwnd);
-                        }
-                        post = PostAction::StartCapture { resize };
-                    }
-                    ClickOutcome::Resize => {
-                        post = PostAction::Resize { recenter: false };
-                    }
-                    ClickOutcome::Repaint => {
-                        if prev_revert != ctx.state.pending_revert.is_some()
-                            || prev_err != ctx.state.error_text.is_some()
-                        {
-                            post = PostAction::Resize { recenter: false };
-                        } else {
-                            let _ = ctx.redraw(hwnd);
-                        }
-                    }
-                    ClickOutcome::None => {}
-                }
+                outcome = ctx.state.handle_click(x, y);
                 handled_result = Some(LRESULT(0));
             }
             WM_LBUTTONUP => {
@@ -438,33 +397,38 @@ unsafe extern "system" fn wnd_proc(
                 }
                 handled_result = Some(LRESULT(0));
             }
-            WM_KEYDOWN => {
-                let vk = wparam.0 as u16;
-                if vk == VK_ESCAPE.0 {
-                    if ctx.state.open_dropdown.is_some() {
-                        ctx.state.open_dropdown = None;
-                        let _ = ctx.redraw(hwnd);
-                    } else if ctx.state.pending_revert.is_some() {
-                        ctx.state.revert_pending_change();
-                        post = PostAction::Resize { recenter: false };
-                    } else if ctx.state.page != Page::Home {
-                        ctx.state.open_page(Page::Home);
-                        post = PostAction::Resize { recenter: false };
-                    } else {
-                        post = PostAction::Close;
-                    }
-                } else if vk == VK_RETURN.0 && ctx.state.pending_revert.is_some() {
-                    ctx.state.keep_pending_change();
-                    post = PostAction::Resize { recenter: false };
+            WM_KEYDOWN | WM_SYSKEYDOWN if msg == WM_KEYDOWN || ctx.state.recording_hotkey => {
+                // Bit 30: the key was already down, e.g. held since before the window got focus.
+                if lparam.0 & (1 << 30) == 0 {
+                    outcome = ctx.state.handle_key(wparam.0 as u16, pressed_modifiers());
+                }
+                handled_result = Some(LRESULT(0));
+            }
+            // There is no menu, so Alt combinations would only beep.
+            WM_SYSCHAR => handled_result = Some(LRESULT(0)),
+            WM_HOTKEY => {
+                post = PostAction::Hotkey;
+                handled_result = Some(LRESULT(0));
+            }
+            WM_APP_DEACTIVATED => {
+                // A pending change needs an answer, so it stays visible.
+                if ctx.state.focus_mode
+                    && !ctx.in_tray
+                    && ctx.state.pending_revert.is_none()
+                    && unsafe { GetForegroundWindow() } != hwnd
+                {
+                    post = PostAction::Minimize;
                 }
                 handled_result = Some(LRESULT(0));
             }
             WM_TIMER => {
                 if wparam.0 == TIMER_REVERT_ID {
-                    let had_revert = ctx.state.pending_revert.is_some();
-                    let prev_err = ctx.state.error_text.is_some();
+                    // Adding the icon fails while Explorer is starting or busy.
+                    if !ctx.tray_icon_added {
+                        ctx.tray_icon_added = tray::add_icon(hwnd);
+                    }
                     if ctx.state.tick_revert_timer() {
-                        if (had_revert && ctx.state.pending_revert.is_none())
+                        if (prev_revert && ctx.state.pending_revert.is_none())
                             || prev_err != ctx.state.error_text.is_some()
                         {
                             post = PostAction::Resize { recenter: false };
@@ -476,7 +440,6 @@ unsafe extern "system" fn wnd_proc(
                 handled_result = Some(LRESULT(0));
             }
             WM_APP_BRIGHTNESS => {
-                let prev_err = ctx.state.error_text.is_some();
                 if ctx.state.poll_brightness_events() {
                     if prev_err != ctx.state.error_text.is_some() {
                         post = PostAction::Resize { recenter: false };
@@ -491,18 +454,49 @@ unsafe extern "system" fn wnd_proc(
                 post = PostAction::Resize { recenter: false };
                 handled_result = Some(LRESULT(0));
             }
-            _ if msg == ctx.taskbar_created_msg && ctx.in_tray => {
-                tray::add_icon(hwnd);
+            _ if msg == ctx.taskbar_created_msg => {
+                ctx.tray_icon_added = tray::add_icon(hwnd);
             }
             _ => {}
+        }
+
+        match outcome {
+            ClickOutcome::None => {}
+            ClickOutcome::Minimize => post = PostAction::Minimize,
+            ClickOutcome::ApplyFocusMode => post = PostAction::ApplyFocusMode,
+            ClickOutcome::StartDrag => {
+                let resize = prev_err != ctx.state.error_text.is_some();
+                if !resize {
+                    let _ = ctx.redraw(hwnd);
+                }
+                post = PostAction::StartCapture { resize };
+            }
+            ClickOutcome::Resize => post = PostAction::Resize { recenter: false },
+            ClickOutcome::Repaint => {
+                if prev_revert != ctx.state.pending_revert.is_some()
+                    || prev_err != ctx.state.error_text.is_some()
+                {
+                    post = PostAction::Resize { recenter: false };
+                } else {
+                    let _ = ctx.redraw(hwnd);
+                }
+            }
+        }
+
+        if ctx.sync_hotkey(hwnd) && matches!(post, PostAction::None) {
+            post = PostAction::Resize { recenter: false };
         }
     }
 
     // Execute re-entrant Win32 calls only after the RefCell borrow is released.
     match post {
         PostAction::None => {}
-        PostAction::Close => close(hwnd, cell),
-        PostAction::Minimize => minimize(hwnd, cell, SW_MINIMIZE),
+        PostAction::Minimize => minimize(hwnd, cell),
+        PostAction::ApplyFocusMode => {
+            show(hwnd, cell);
+            apply_resize_outside_borrow(hwnd, cell, false);
+        }
+        PostAction::Hotkey => toggle_by_hotkey(hwnd, cell),
         PostAction::Restore => restore(hwnd, cell),
         PostAction::TrayMenu => match tray::show_menu(hwnd) {
             Some(TrayCommand::Open) => restore(hwnd, cell),

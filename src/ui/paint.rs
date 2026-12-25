@@ -106,7 +106,7 @@ pub fn paint(r: &GlassRenderer, state: &mut AppState, viewport_h: f32) -> Result
     }
 
     state.hit_zones.retain_mut(|z| {
-        if matches!(z.id, HitId::CloseButton | HitId::MinimizeButton | HitId::BackButton) {
+        if matches!(z.id, HitId::MinimizeButton | HitId::FocusButton | HitId::BackButton) {
             return true;
         }
         let top = z.rect.y.max(body_top);
@@ -167,13 +167,10 @@ fn draw_display(r: &GlassRenderer, state: &mut AppState, w: f32, mut y: f32) -> 
 fn draw_header(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32) {
     let btn_size = 28.0;
     let hov = state.hovered;
-    let mut right_rect = Rect::new(w - PAD - btn_size, y, btn_size, btn_size);
-    // Closing only hides the window in tray mode, so "-" takes the slot of the X.
-    if !state.settings.minimize_to_tray {
-        draw_header_button(r, hov, &mut state.hit_zones, right_rect, HitId::CloseButton);
-        right_rect.x -= btn_size + 6.0;
-    }
-    draw_header_button(r, hov, &mut state.hit_zones, right_rect, HitId::MinimizeButton);
+    let min_rect = Rect::new(w - PAD - btn_size, y, btn_size, btn_size);
+    draw_header_button(r, hov, &mut state.hit_zones, min_rect, false, HitId::MinimizeButton);
+    let focus_rect = Rect::new(min_rect.x - btn_size - 6.0, y, btn_size, btn_size);
+    draw_header_button(r, hov, &mut state.hit_zones, focus_rect, state.focus_mode, HitId::FocusButton);
 
     let (left_w, drag_x) = if state.page == Page::Home {
         let icon_size = 32.0;
@@ -181,12 +178,12 @@ fn draw_header(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32) {
         (icon_size, 0.0)
     } else {
         let back_rect = Rect::new(PAD, y, btn_size, btn_size);
-        draw_header_button(r, hov, &mut state.hit_zones, back_rect, HitId::BackButton);
+        draw_header_button(r, hov, &mut state.hit_zones, back_rect, false, HitId::BackButton);
         (btn_size, PAD + btn_size + 4.0)
     };
-    state.header_drag_rect = Rect::new(drag_x, 0.0, right_rect.x - 8.0 - drag_x, y + 32.0);
+    state.header_drag_rect = Rect::new(drag_x, 0.0, focus_rect.x - 8.0 - drag_x, y + 32.0);
     let title_x = PAD + left_w + 8.0;
-    r.draw_text(state.page.title(), title_x, y, right_rect.x - title_x - 10.0, btn_size, TextStyle::Title, Align::Left, TEXT_PRIMARY);
+    r.draw_text(state.page.title(), title_x, y, focus_rect.x - title_x - 10.0, btn_size, TextStyle::Title, Align::Left, TEXT_PRIMARY);
 }
 
 fn draw_monitor_strip(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32, h: f32) {

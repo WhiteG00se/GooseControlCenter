@@ -44,12 +44,12 @@ impl Rect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitId {
-    CloseButton,
     MinimizeButton,
+    FocusButton,
     BackButton,
     OpenPage(Page),
     StartWithWindowsToggle,
-    MinimizeToTrayToggle,
+    HotkeyButton,
     MonitorTab(usize),
     RevertKeep,
     RevertUndo,
@@ -89,25 +89,27 @@ pub fn draw_header_button(
     hovered_id: Option<HitId>,
     zones: &mut Vec<HitZone>,
     rect: Rect,
+    active: bool,
     id: HitId,
 ) {
     let hovered = hovered_id == Some(id);
-    let is_close = id == HitId::CloseButton;
-    let bg = match (hovered, is_close) {
-        (true, true) => Rgba::new(235, 85, 85, 0.35),
-        (true, false) => CTRL_HOVER,
-        (false, _) => CTRL_BG,
+    let bg = if active {
+        CTRL_ACTIVE_BG
+    } else if hovered {
+        CTRL_HOVER
+    } else {
+        CTRL_BG
     };
     r.fill_round_rect(rect.x, rect.y, rect.w, rect.h, 7.0, bg);
 
     let cx = rect.x + rect.w * 0.5;
     let cy = rect.y + rect.h * 0.5;
-    let col = if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let col = if hovered || active { TEXT_PRIMARY } else { TEXT_SECONDARY };
     let d = 4.5;
     match id {
-        HitId::CloseButton => {
-            r.draw_line(cx - d, cy - d, cx + d, cy + d, 1.4, col);
-            r.draw_line(cx + d, cy - d, cx - d, cy + d, 1.4, col);
+        HitId::FocusButton => {
+            r.stroke_round_rect(cx - 6.0, cy - 6.0, 12.0, 12.0, 6.0, 1.4, col);
+            r.fill_circle(cx, cy, 2.0, col);
         }
         HitId::BackButton => {
             r.draw_line(cx + 2.0, cy - d, cx - 2.5, cy, 1.4, col);

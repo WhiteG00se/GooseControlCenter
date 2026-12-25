@@ -1,23 +1,33 @@
 use std::cell::RefCell;
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, DestroyWindow, FindWindowW, GetWindowThreadProcessId, IsIconic, PostMessageW,
-    SHOW_WINDOW_CMD, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WM_APP,
+    AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, PostMessageW, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WS_EX_TOOLWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
 use super::dwm::{centered_origin, clamped_origin, work_area_for};
+use super::pages::Page;
 use super::paint::{compute_content_height, paint};
 use super::renderer::GlassRenderer;
 use super::state::{AppState, WINDOW_WIDTH_DIP};
-use super::tray;
+use crate::hotkey::Hotkey;
+use crate::settings::Settings;
 
 pub const WM_APP_DEFERRED_REFRESH: u32 = WM_APP + 11;
 /// Sent by a second app start, so the running window shows up instead.
 pub const WM_APP_RESTORE: u32 = WM_APP + 13;
+/// Posted when the window loses activation.
+pub const WM_APP_DEACTIVATED: u32 = WM_APP + 14;
 pub const CLASS_NAME: PCWSTR = w!("GooseControlCenterWindow");
+
+const HOTKEY_ID: i32 = 1;
 
 pub struct WindowContext {
     pub state: AppState,
@@ -25,7 +35,11 @@ pub struct WindowContext {
     pub dpi: f32,
     pub viewport_h_dip: f32,
     pub tracking_mouse: bool,
+    /// The window is hidden; the tray icon itself is always there.
     pub in_tray: bool,
+    pub tray_icon_added: bool,
+    /// The hotkey last passed to Windows, even if that failed.
+    pub applied_hotkey: Option<Hotkey>,
     pub was_minimized: bool,
     /// Broadcast when Explorer (re)starts and tray icons must be added again.
     pub taskbar_created_msg: u32,
@@ -34,6 +48,40 @@ pub struct WindowContext {
 impl WindowContext {
     pub fn compute_size(&self, hwnd: HWND) -> (i32, i32, f32) {
         window_size(&self.state, hwnd, self.dpi)
+    }
+
+    /// Registers the configured hotkey, or none while recording a new one.
+    /// Returns true if that failed and an error was set.
+    pub fn sync_hotkey(&mut self, hwnd: HWND) -> bool {
+        let wanted =
+            if self.state.recording_hotkey { None } else { self.state.settings.display_hotkey };
+        if wanted == self.applied_hotkey {
+            return false;
+        }
+        // Wait for the release of a just recorded key, so it doesn't trigger right away.
+        if wanted.is_some_and(|key| unsafe { GetAsyncKeyState(key.vk as i32) } < 0) {
+            return false;
+        }
+        unsafe {
+            let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        }
+        self.applied_hotkey = wanted;
+        if self.state.recording_hotkey {
+            return false;
+        }
+        let replaced = self.state.replaced_hotkey.take();
+        let Some(key) = wanted else {
+            return false;
+        };
+        let modifiers = HOT_KEY_MODIFIERS(key.modifiers) | MOD_NOREPEAT;
+        let failed = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, key.vk as u32) }.is_err();
+        if failed {
+            if let Some(display_hotkey) = replaced {
+                self.state.change_settings(Settings { display_hotkey, ..self.state.settings });
+            }
+            self.state.set_error(format!("{} is already used by Windows or another app", key.label()));
+        }
+        failed
     }
 
     pub fn resize_renderer(&mut self, w_px: u32, h_px: u32, dpi: f32) {
@@ -84,38 +132,109 @@ pub fn show_running_instance() -> bool {
     }
 }
 
-/// Hides the window in the tray if that setting is on, else minimizes it to the taskbar.
-pub fn minimize(hwnd: HWND, cell: &RefCell<WindowContext>, taskbar_cmd: SHOW_WINDOW_CMD) {
-    let to_tray = {
+/// Hides the window in the tray.
+pub fn minimize(hwnd: HWND, cell: &RefCell<WindowContext>) {
+    {
         let mut ctx = cell.borrow_mut();
-        ctx.in_tray = ctx.state.settings.minimize_to_tray && tray::add_icon(hwnd);
-        ctx.in_tray
-    };
-    unsafe {
-        let _ = ShowWindow(hwnd, if to_tray { SW_HIDE } else { taskbar_cmd });
+        ctx.in_tray = true;
+        ctx.state.hovered = None;
+        ctx.state.open_dropdown = None;
+        ctx.state.recording_hotkey = false;
+        let _ = ctx.redraw(hwnd);
     }
-}
-
-/// Quits, or only hides the window when closing to the tray is on.
-pub fn close(hwnd: HWND, cell: &RefCell<WindowContext>) {
-    if cell.borrow().state.settings.minimize_to_tray {
-        minimize(hwnd, cell, SW_MINIMIZE);
-    } else {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
     }
 }
 
 pub fn restore(hwnd: HWND, cell: &RefCell<WindowContext>) {
-    if std::mem::take(&mut cell.borrow_mut().in_tray) {
-        tray::remove_icon(hwnd);
+    {
+        let mut ctx = cell.borrow_mut();
+        ctx.state.focus_mode = ctx.state.settings.focus_mode;
+        let _ = ctx.redraw(hwnd);
     }
+    show_refreshed(hwnd, cell);
+}
+
+/// Brings up Display Config in focus mode, or hides it if it's already in front.
+pub fn toggle_by_hotkey(hwnd: HWND, cell: &RefCell<WindowContext>) {
+    let in_front = {
+        let ctx = cell.borrow();
+        let s = &ctx.state;
+        !ctx.in_tray
+            && s.focus_mode
+            && s.page == Page::Display
+            && s.pending_revert.is_none()
+            && unsafe { GetForegroundWindow() } == hwnd
+    };
+    if in_front {
+        minimize(hwnd, cell);
+        return;
+    }
+    {
+        let mut ctx = cell.borrow_mut();
+        ctx.state.focus_mode = true;
+        ctx.state.open_page(Page::Display);
+    }
+    apply_resize_outside_borrow(hwnd, cell, false);
+    show_refreshed(hwnd, cell);
+}
+
+fn show_refreshed(hwnd: HWND, cell: &RefCell<WindowContext>) {
+    show(hwnd, cell);
+    // Display settings may have changed while the window was hidden.
     unsafe {
+        let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Shows and activates the window with the taskbar button and z-order of the current mode.
+pub fn show(hwnd: HWND, cell: &RefCell<WindowContext>) {
+    let focus_mode = {
+        let mut ctx = cell.borrow_mut();
+        ctx.in_tray = false;
+        ctx.state.focus_mode
+    };
+    unsafe {
+        let tool = WS_EX_TOOLWINDOW.0 as isize;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if focus_mode { ex_style | tool } else { ex_style & !tool };
+        if next != ex_style {
+            // The taskbar only picks up this style while the window is hidden.
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
+        let z_order = if focus_mode { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(hwnd, z_order, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
         let _ = SetForegroundWindow(hwnd);
-        // Display settings may have changed while the window was hidden.
-        let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
+    }
+}
+
+pub fn apply_dpi_change(hwnd: HWND, cell: &RefCell<WindowContext>, new_dpi: f32, suggested: &RECT) {
+    let (w_px, h_px) = {
+        let Ok(mut ctx) = cell.try_borrow_mut() else {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
+            }
+            return;
+        };
+        ctx.dpi = new_dpi;
+        let (w_px, h_px, vp) = ctx.compute_size(hwnd);
+        ctx.viewport_h_dip = vp;
+        (w_px, h_px)
+    };
+    let wa = work_area_for(hwnd);
+    let max_x = (wa.right - w_px).max(wa.left);
+    let max_y = (wa.bottom - h_px).max(wa.top);
+    let x = suggested.left.clamp(wa.left, max_x);
+    let y = suggested.top.clamp(wa.top, max_y);
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if let Ok(mut ctx) = cell.try_borrow_mut() {
+        ctx.resize_renderer(w_px as u32, h_px as u32, new_dpi);
+        let _ = ctx.redraw(hwnd);
     }
 }
 

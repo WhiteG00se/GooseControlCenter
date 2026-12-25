@@ -3,8 +3,9 @@ use super::renderer::{Align, GlassRenderer, TextStyle};
 use super::state::{AppState, WINDOW_WIDTH_DIP};
 use super::widgets::{
     CARD_BG, CARD_BORDER, CTRL_HOVER, HitId, HitZone, ROW_H, Rect, TEXT_PRIMARY, TEXT_SECONDARY,
-    draw_toggle_row,
+    draw_pill, draw_toggle_row,
 };
+use crate::hotkey::Hotkey;
 
 const FOLDER_H: f32 = 48.0;
 const FOLDERS: [Page; 2] = [Page::Display, Page::Settings];
@@ -58,18 +59,26 @@ pub fn draw_settings(r: &GlassRenderer, state: &mut AppState, y: f32) {
     r.fill_round_rect(PAD, y, CARD_W, card_h, 14.0, CARD_BG);
     r.stroke_round_rect(PAD, y, CARD_W, card_h, 14.0, 1.0, CARD_BORDER);
 
-    let rows: [(&str, bool, HitId); SETTINGS_ROWS] = [
-        ("Start With Windows", state.settings.start_with_windows, HitId::StartWithWindowsToggle),
-        ("Close/Minimize To Tray", state.settings.minimize_to_tray, HitId::MinimizeToTrayToggle),
-    ];
     let label_w = 220.0;
     let cx = PAD + CARD_PAD;
+    let ctrl_x = cx + label_w;
     let ctrl_w = CARD_W - CARD_PAD * 2.0 - label_w;
+    let hov = state.hovered;
     let mut ry = y + CARD_PAD;
-    for (label, on, id) in rows {
-        r.draw_text(label, cx, ry, label_w, ROW_H, TextStyle::Body, Align::Left, TEXT_PRIMARY);
-        let hint = if on { "On" } else { "Off" };
-        draw_toggle_row(r, state.hovered, &mut state.hit_zones, cx + label_w, ry, ctrl_w, hint, on, true, id);
-        ry += ROW_H + ROW_GAP;
-    }
+
+    r.draw_text("Start With Windows", cx, ry, label_w, ROW_H, TextStyle::Body, Align::Left, TEXT_PRIMARY);
+    let on = state.settings.start_with_windows;
+    let hint = if on { "On" } else { "Off" };
+    draw_toggle_row(r, hov, &mut state.hit_zones, ctrl_x, ry, ctrl_w, hint, on, true, HitId::StartWithWindowsToggle);
+    ry += ROW_H + ROW_GAP;
+
+    r.draw_text("Display Config Hotkey", cx, ry, label_w, ROW_H, TextStyle::Body, Align::Left, TEXT_PRIMARY);
+    let recording = state.recording_hotkey;
+    let label = if recording {
+        "Press keys (Esc: cancel, Del: clear)".to_string()
+    } else {
+        state.settings.display_hotkey.map_or_else(|| "Not set".to_string(), Hotkey::label)
+    };
+    let rect = Rect::new(ctrl_x, ry + 2.0, ctrl_w, ROW_H - 4.0);
+    draw_pill(r, hov, &mut state.hit_zones, rect, &label, recording, true, HitId::HotkeyButton);
 }
