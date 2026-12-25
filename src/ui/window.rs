@@ -15,11 +15,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
+    GWLP_USERDATA, GetForegroundWindow, GetMessageTime, GetMessageW, GetWindowLongPtrW, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
     KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SC_MINIMIZE, SIZE_MINIMIZED, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
     WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_ERASEBKGND, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND,
     WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
@@ -37,6 +37,7 @@ use super::window_context::{
 };
 use crate::display::brightness::WM_APP_BRIGHTNESS;
 use crate::hotkey::pressed_modifiers;
+use crate::raw_hotkey::RawHotkey;
 use crate::start_menu;
 
 const TIMER_REVERT_ID: usize = 1;
@@ -116,23 +117,13 @@ fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
     let dpi = primary_monitor_dpi(hwnd);
     let (w_px, h_px, viewport_h_dip) = window_size(&state, hwnd, dpi);
 
-    if !self_test {
-        let (x, y) = centered_origin(work_area_for(hwnd), w_px, h_px);
-        unsafe {
-            let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER);
-        }
+    let (x, y) = if self_test {
+        (-32000, -32000)
     } else {
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                -32000,
-                -32000,
-                w_px,
-                h_px,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+        centered_origin(work_area_for(hwnd), w_px, h_px)
+    };
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     let renderer = GlassRenderer::new(hwnd, w_px as u32, h_px as u32, dpi)?;
@@ -145,6 +136,7 @@ fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
         in_tray: false,
         tray_icon_added: false,
         applied_hotkey: None,
+        raw_hotkey: RawHotkey::default(),
         was_minimized: false,
         taskbar_created_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
@@ -413,9 +405,17 @@ unsafe extern "system" fn wnd_proc(
             }
             // There is no menu, so Alt combinations would only beep.
             WM_SYSCHAR => handled_result = Some(LRESULT(0)),
-            WM_HOTKEY => {
+            WM_HOTKEY if ctx.raw_hotkey.accept(unsafe { GetMessageTime() } as u32) => {
                 post = PostAction::Hotkey;
-                handled_result = Some(LRESULT(0));
+            }
+            WM_INPUT => {
+                let time = unsafe { GetMessageTime() } as u32;
+                if let Some(hotkey) = ctx.applied_hotkey
+                    && ctx.raw_hotkey.is_pressed(lparam, hotkey, time)
+                    && ctx.raw_hotkey.accept(time)
+                {
+                    post = PostAction::Hotkey;
+                }
             }
             WM_APP_RESIZED => {
                 if ctx.has_wrong_size(hwnd) {

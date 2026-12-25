@@ -2,6 +2,7 @@
 
 mod display;
 mod hotkey;
+mod raw_hotkey;
 mod settings;
 mod start_menu;
 mod ui;

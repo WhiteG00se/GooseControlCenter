@@ -1,5 +1,5 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyNameTextW, GetKeyState, HOT_KEY_MODIFIERS, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL,
+    GetAsyncKeyState, GetKeyNameTextW, HOT_KEY_MODIFIERS, MAPVK_VK_TO_VSC_EX, MOD_ALT, MOD_CONTROL,
     MOD_SHIFT, MOD_WIN, MapVirtualKeyW, VIRTUAL_KEY, VK_CONTROL, VK_F4, VK_LWIN, VK_MENU, VK_RWIN,
     VK_SHIFT,
 };
@@ -49,7 +49,7 @@ impl Hotkey {
 }
 
 pub fn pressed_modifiers() -> u32 {
-    let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0 as i32) } < 0;
+    let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0 as i32) } < 0;
     [
         (MOD_CONTROL, down(VK_CONTROL)),
         (MOD_ALT, down(VK_MENU)),

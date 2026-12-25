@@ -1,8 +1,10 @@
 use std::cell::RefCell;
+use std::mem::size_of;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_MOUSE, MOD_NOREPEAT, RegisterHotKey, SendInput,
+    UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
@@ -18,6 +20,7 @@ use super::paint::{compute_content_height, paint};
 use super::renderer::GlassRenderer;
 use super::state::{AppState, WINDOW_WIDTH_DIP};
 use crate::hotkey::Hotkey;
+use crate::raw_hotkey::RawHotkey;
 use crate::settings::Settings;
 
 pub const WM_APP_DEFERRED_REFRESH: u32 = WM_APP + 11;
@@ -42,6 +45,7 @@ pub struct WindowContext {
     pub tray_icon_added: bool,
     /// The hotkey last passed to Windows, even if that failed.
     pub applied_hotkey: Option<Hotkey>,
+    pub raw_hotkey: RawHotkey,
     pub was_minimized: bool,
     /// Broadcast when Explorer (re)starts and tray icons must be added again.
     pub taskbar_created_msg: u32,
@@ -67,6 +71,7 @@ impl WindowContext {
         unsafe {
             let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
         }
+        RawHotkey::listen(hwnd, false);
         self.applied_hotkey = wanted;
         if self.state.recording_hotkey {
             return false;
@@ -77,7 +82,9 @@ impl WindowContext {
         };
         let modifiers = HOT_KEY_MODIFIERS(key.modifiers) | MOD_NOREPEAT;
         let failed = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, key.vk as u32) }.is_err();
-        if failed {
+        if !failed {
+            RawHotkey::listen(hwnd, true);
+        } else {
             if let Some(display_hotkey) = replaced {
                 self.state.change_settings(Settings { display_hotkey, ..self.state.settings });
             }
@@ -183,6 +190,11 @@ pub fn toggle_by_hotkey(hwnd: HWND, cell: &RefCell<WindowContext>) {
     }
     cell.borrow_mut().state.open_page(Page::Display);
     apply_resize_outside_borrow(hwnd, cell, false);
+    // Windows only lets the app that received the last input come to the front.
+    let no_movement = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+    unsafe {
+        SendInput(&[no_movement], size_of::<INPUT>() as i32);
+    }
     restore(hwnd, cell);
 }
 
