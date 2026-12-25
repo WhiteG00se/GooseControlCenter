@@ -19,6 +19,9 @@ pub const TEXT_PRIMARY: Rgba = Rgba::new(255, 255, 255, 0.94);
 pub const TEXT_SECONDARY: Rgba = Rgba::new(255, 255, 255, 0.56);
 pub const TEXT_MUTED: Rgba = Rgba::new(255, 255, 255, 0.32);
 pub const ACCENT: Rgba = Rgba::new(130, 205, 255, 0.95);
+/// Warm brightness color, set apart from the blue accents.
+pub const SUN: Rgba = Rgba::new(255, 200, 92, 1.0);
+const SUN_DIM: Rgba = Rgba::new(176, 84, 24, 1.0);
 pub const ERROR_TEXT: Rgba = Rgba::new(255, 145, 138, 0.95);
 pub const WARN_BG: Rgba = Rgba::new(255, 195, 90, 0.16);
 pub const WARN_BORDER: Rgba = Rgba::new(255, 205, 110, 0.42);
@@ -235,6 +238,30 @@ pub fn draw_toggle_row(
         rect: sw_rect,
         enabled,
     });
+}
+
+/// Returns the range the knob's center moves in.
+pub fn draw_brightness_slider(r: &GlassRenderer, track: Rect, percent: u32, active: bool) -> Rect {
+    let radius = track.h * 0.5;
+    let range = Rect::new(track.x + radius, track.y, track.w - track.h, track.h);
+    let knob_x = range.x + range.w * percent.min(100) as f32 / 100.0;
+    let cy = track.y + radius;
+
+    r.fill_round_rect(track.x, track.y, track.w, track.h, radius, CTRL_HOVER);
+    let filled = Rect { w: knob_x + radius - track.x, ..track };
+    r.fill_round_rect_gradient(filled, radius, track.x + track.w, SUN_DIM, SUN);
+
+    let knob_r = radius + if active { 2.0 } else { 1.0 };
+    r.fill_circle(knob_x, cy, knob_r, Rgba::new(255, 255, 255, 1.0));
+
+    // Sun icon
+    let ink = Rgba::new(190, 105, 20, 1.0);
+    r.fill_circle(knob_x, cy, 3.0, ink);
+    for i in 0..8 {
+        let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        r.draw_line(knob_x + cos * 4.8, cy + sin * 4.8, knob_x + cos * 7.0, cy + sin * 7.0, 1.3, ink);
+    }
+    range
 }
 
 pub fn draw_dropdown_button(

@@ -398,10 +398,8 @@ unsafe extern "system" fn wnd_proc(
                 handled_result = Some(LRESULT(0));
             }
             WM_KEYDOWN | WM_SYSKEYDOWN if msg == WM_KEYDOWN || ctx.state.recording_hotkey => {
-                // Bit 30: the key was already down, e.g. held since before the window got focus.
-                if lparam.0 & (1 << 30) == 0 {
-                    outcome = ctx.state.handle_key(wparam.0 as u16, pressed_modifiers());
-                }
+                let is_repeat = lparam.0 & (1 << 30) != 0;
+                outcome = ctx.state.handle_key(wparam.0 as u16, pressed_modifiers(), is_repeat);
                 handled_result = Some(LRESULT(0));
             }
             // There is no menu, so Alt combinations would only beep.

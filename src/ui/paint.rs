@@ -4,7 +4,7 @@ use super::state::{AppState, WINDOW_WIDTH_DIP};
 use super::widgets::{
     ACCENT, CARD_BG, CARD_BORDER, CTRL_ACTIVE_BG, CTRL_ACTIVE_BORDER, CTRL_HOVER, ERROR_TEXT,
     HitId, HitZone, OpenDropdown, ROW_H, Rect, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARN_BG,
-    WARN_BORDER, WINDOW_BG, WINDOW_FROST_TOP, draw_dropdown_button, draw_dropdown_popup,
+    WARN_BORDER, SUN, WINDOW_BG, WINDOW_FROST_TOP, draw_brightness_slider, draw_dropdown_button, draw_dropdown_popup,
     draw_header_button, draw_pill, draw_toggle_row,
 };
 use crate::display::DisplayInfo;
@@ -324,19 +324,14 @@ fn draw_main_card(
     if d.brightness.loading {
         r.draw_text("Reading...", ctrl_x, ry, ctrl_w, ROW_H, TextStyle::Small, Align::Right, TEXT_SECONDARY);
     } else if d.brightness.supported {
-        let val_w = 42.0;
-        let track_w = ctrl_w - val_w - 8.0;
-        let track_y = ry + ROW_H * 0.5 - 3.0;
-        state.brightness_track_rect = Rect::new(ctrl_x, track_y, track_w, 6.0);
-        let ratio = (d.brightness.value.min(100) as f32) / 100.0;
-        r.fill_round_rect(ctrl_x, track_y, track_w, 6.0, 3.0, Rgba::new(255, 255, 255, 0.14));
-        r.fill_round_rect(ctrl_x, track_y, (track_w * ratio).max(6.0), 6.0, 3.0, ACCENT);
-        let knob_r = if state.dragging_brightness || hov == Some(HitId::BrightnessTrack) { 8.0 } else { 7.0 };
-        r.fill_circle(ctrl_x + track_w * ratio, ry + ROW_H * 0.5, knob_r, TEXT_PRIMARY);
-        r.draw_text(&format!("{}%", d.brightness.value), ctrl_x + track_w + 8.0, ry, val_w, ROW_H, TextStyle::Small, Align::Right, TEXT_PRIMARY);
+        let val_w = 46.0;
+        let track = Rect::new(ctrl_x, ry + 7.0, ctrl_w - val_w - 4.0, ROW_H - 14.0);
+        let active = state.dragging_brightness || hov == Some(HitId::BrightnessTrack);
+        state.brightness_track_rect = draw_brightness_slider(r, track, d.brightness.value, active);
+        r.draw_text(&format!("{}%", d.brightness.value), ctrl_x + ctrl_w - val_w, ry, val_w, ROW_H, TextStyle::BodyMedium, Align::Right, SUN);
         state.hit_zones.push(HitZone {
             id: HitId::BrightnessTrack,
-            rect: Rect::new(ctrl_x, ry, track_w, ROW_H),
+            rect: Rect::new(ctrl_x, ry, track.w, ROW_H),
             enabled: true,
         });
     } else {

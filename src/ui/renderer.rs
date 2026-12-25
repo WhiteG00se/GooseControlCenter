@@ -1,13 +1,15 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_OPTIONS,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device,
-    ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -34,6 +36,7 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{Interface, PCWSTR};
 
 use super::icon::load_app_icon;
+use super::widgets::Rect;
 
 #[derive(Clone, Copy)]
 pub struct Rgba(pub f32, pub f32, pub f32, pub f32);
@@ -293,6 +296,37 @@ impl GlassRenderer {
         unsafe {
             self.brush.SetColor(&color.to_d2d());
             self.ctx.FillRoundedRectangle(&rr, &self.brush);
+        }
+    }
+
+    /// Fills `rect` with a gradient that runs from `from` at its left edge to `to` at `end_x`.
+    pub fn fill_round_rect_gradient(&self, rect: Rect, radius: f32, end_x: f32, from: Rgba, to: Rgba) {
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: from.to_d2d() },
+            D2D1_GRADIENT_STOP { position: 1.0, color: to.to_d2d() },
+        ];
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: rect.x, y: 0.0 },
+            endPoint: D2D_POINT_2F { x: end_x, y: 0.0 },
+        };
+        let shape = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: rect.x,
+                top: rect.y,
+                right: rect.x + rect.w,
+                bottom: rect.y + rect.h,
+            },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        unsafe {
+            let target: &ID2D1RenderTarget = &self.ctx;
+            let brush = target
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .and_then(|stops| target.CreateLinearGradientBrush(&line, None, &stops));
+            if let Ok(brush) = brush {
+                self.ctx.FillRoundedRectangle(&shape, &brush);
+            }
         }
     }
 

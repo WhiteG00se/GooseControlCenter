@@ -33,6 +33,8 @@ pub struct AppState {
     pub header_drag_rect: Rect,
     pub hit_zones: Vec<HitZone>,
     pub error_text: Option<String>,
+    /// Displays changed since the last read request, whose results would be outdated.
+    brightness_edited: Vec<String>,
     brightness_worker: Option<BrightnessWorker>,
 }
 
@@ -65,6 +67,7 @@ impl AppState {
             header_drag_rect: Rect::default(),
             hit_zones: Vec::new(),
             error_text: None,
+            brightness_edited: Vec::new(),
             brightness_worker: None,
         }
     }
@@ -108,7 +111,8 @@ impl AppState {
         self.request_brightness_refresh();
     }
 
-    fn request_brightness_refresh(&self) {
+    fn request_brightness_refresh(&mut self) {
+        self.brightness_edited.clear();
         let Some(worker) = &self.brightness_worker else {
             return;
         };
@@ -139,7 +143,9 @@ impl AppState {
             match ev {
                 BrightnessEvent::Loaded { gdi_name, state } => {
                     if let Some(d) = self.displays.iter_mut().find(|d| d.gdi_name == gdi_name) {
-                        if !self.dragging_brightness || gdi_name != selected_gdi {
+                        let outdated = self.brightness_edited.contains(&gdi_name)
+                            || (self.dragging_brightness && gdi_name == selected_gdi);
+                        if !outdated {
                             d.brightness = state;
                         }
                     }
@@ -218,7 +224,20 @@ impl AppState {
             return;
         }
         let ratio = ((x - track.x) / track.w).clamp(0.0, 1.0);
-        let pct = (((ratio * 100.0) / 5.0).round() as u32 * 5).min(100);
+        self.set_brightness(((ratio * 100.0) / 5.0).round() as u32 * 5);
+    }
+
+    /// Goes to the next or previous multiple of 5.
+    pub fn step_brightness(&mut self, up: bool) {
+        let Some(value) = self.current_display().map(|d| d.brightness.value) else {
+            return;
+        };
+        let step = if up { value / 5 + 1 } else { value.saturating_sub(1) / 5 };
+        self.set_brightness(step * 5);
+    }
+
+    fn set_brightness(&mut self, pct: u32) {
+        let pct = pct.min(100);
         let Some(d) = self.displays.get_mut(self.selected_display) else {
             return;
         };
@@ -226,6 +245,9 @@ impl AppState {
             return;
         }
         d.brightness.value = pct;
+        if !self.brightness_edited.contains(&d.gdi_name) {
+            self.brightness_edited.push(d.gdi_name.clone());
+        }
         let target = BrightnessTarget {
             gdi_name: d.gdi_name.clone(),
             hmonitor: d.hmonitor,

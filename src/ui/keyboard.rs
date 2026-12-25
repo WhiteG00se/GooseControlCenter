@@ -1,4 +1,4 @@
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_DELETE, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT};
 
 use super::pages::Page;
 use super::state::{AppState, ClickOutcome};
@@ -6,7 +6,19 @@ use crate::hotkey::Hotkey;
 use crate::settings::Settings;
 
 impl AppState {
-    pub fn handle_key(&mut self, vk: u16, modifiers: u32) -> ClickOutcome {
+    /// `is_repeat`: the key was already down, e.g. held since before the window got focus.
+    pub fn handle_key(&mut self, vk: u16, modifiers: u32, is_repeat: bool) -> ClickOutcome {
+        let is_arrow = vk == VK_LEFT.0 || vk == VK_RIGHT.0;
+        if is_arrow && !self.recording_hotkey {
+            if self.page != Page::Display || self.open_dropdown.is_some() {
+                return ClickOutcome::None;
+            }
+            self.step_brightness(vk == VK_RIGHT.0);
+            return ClickOutcome::Repaint;
+        }
+        if is_repeat {
+            return ClickOutcome::None;
+        }
         if self.recording_hotkey {
             return self.record_hotkey(vk, modifiers);
         }
