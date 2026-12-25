@@ -8,7 +8,8 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
@@ -50,8 +51,19 @@ pub fn apply_frosted_glass(hwnd: HWND) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct MonitorSnapshot {
+    pub hmon: isize,
+    pub size: (i32, i32),
+    pub dpi: u32,
+}
+
 pub fn primary_monitor_dpi(hwnd: HWND) -> f32 {
     let hmon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    monitor_dpi(hmon, hwnd)
+}
+
+pub fn monitor_dpi(hmon: HMONITOR, hwnd: HWND) -> f32 {
     let mut dpi_x = 0u32;
     let mut dpi_y = 0u32;
     if !hmon.0.is_null()
@@ -67,29 +79,65 @@ pub fn window_dpi(hwnd: HWND) -> f32 {
     unsafe { GetDpiForWindow(hwnd) }.max(96) as f32
 }
 
-pub fn work_area_for(hwnd: HWND) -> RECT {
-    let hmon = unsafe {
+pub fn monitor_for_window(hwnd: HWND) -> HMONITOR {
+    unsafe {
         let m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
         if m.0.is_null() {
             MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
         } else {
             m
         }
-    };
+    }
+}
+
+pub fn monitor_info(hmon: HMONITOR) -> Option<MONITORINFO> {
+    if hmon.0.is_null() {
+        return None;
+    }
     let mut mi = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
-        mi.rcWork
+        Some(mi)
     } else {
-        RECT {
-            left: 0,
-            top: 0,
-            right: 1280,
-            bottom: 800,
-        }
+        None
     }
+}
+
+pub fn rect_size(r: RECT) -> (i32, i32) {
+    (r.right - r.left, r.bottom - r.top)
+}
+
+pub fn fallback_monitor_info() -> MONITORINFO {
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 800,
+    };
+    MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        rcMonitor: rc,
+        rcWork: rc,
+        dwFlags: 0,
+    }
+}
+
+pub fn monitor_snapshot(hwnd: HWND) -> Option<MonitorSnapshot> {
+    let hmon = monitor_for_window(hwnd);
+    let mi = monitor_info(hmon)?;
+    Some(MonitorSnapshot {
+        hmon: hmon.0 as isize,
+        size: rect_size(mi.rcMonitor),
+        dpi: monitor_dpi(hmon, hwnd) as u32,
+    })
+}
+
+pub fn work_area_for(hwnd: HWND) -> RECT {
+    monitor_info(monitor_for_window(hwnd))
+        .unwrap_or_else(fallback_monitor_info)
+        .rcWork
 }
 
 pub fn centered_origin(wa: RECT, width_px: i32, height_px: i32) -> (i32, i32) {

@@ -1,24 +1,31 @@
 use std::cell::RefCell;
 use std::mem::size_of;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{HMONITOR, MONITORINFO};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_MOUSE, MOD_NOREPEAT, RegisterHotKey, SendInput,
-    UnregisterHotKey,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_MOUSE, MOD_NOREPEAT, RegisterHotKey,
+    ReleaseCapture, SendInput, SetCapture, UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, PostMessageW, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WS_EX_TOOLWINDOW,
+    AllowSetForegroundWindow, DestroyWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IsIconic, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_APP, WS_EX_TOOLWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
-use super::dwm::{centered_origin, clamped_origin, window_dpi, work_area_for};
+use super::dwm::{
+    MonitorSnapshot, centered_origin, clamped_origin, fallback_monitor_info, monitor_dpi,
+    monitor_for_window, monitor_info, monitor_snapshot, rect_size, window_dpi, work_area_for,
+};
 use super::pages::Page;
 use super::paint::{compute_content_height, paint};
 use super::renderer::GlassRenderer;
 use super::state::{AppState, WINDOW_WIDTH_DIP};
+use super::tray::{self, TrayCommand};
 use crate::hotkey::Hotkey;
 use crate::raw_hotkey::RawHotkey;
 use crate::settings::Settings;
@@ -33,6 +40,7 @@ pub const WM_APP_RESIZED: u32 = WM_APP + 15;
 pub const CLASS_NAME: PCWSTR = w!("GooseControlCenterWindow");
 
 const HOTKEY_ID: i32 = 1;
+const RECENTER_WINDOW: Duration = Duration::from_secs(2);
 
 pub struct WindowContext {
     pub state: AppState,
@@ -49,9 +57,47 @@ pub struct WindowContext {
     pub was_minimized: bool,
     /// Broadcast when Explorer (re)starts and tray icons must be added again.
     pub taskbar_created_msg: u32,
+    /// Monitor the window is on and its last seen resolution/DPI, to recenter when that monitor changes.
+    pub tracked_monitor: Option<MonitorSnapshot>,
+    /// True while the user is dragging the window.
+    pub in_size_move: bool,
+    /// Recenter on the next deferred refresh (e.g. right after opening/restoring).
+    pub recenter_on_refresh: bool,
+    /// Keeps recentering on follow-up work-area / DPI messages right after a resolution or scale change.
+    pub recenter_until: Option<Instant>,
 }
 
 impl WindowContext {
+    pub fn new(
+        hwnd: HWND,
+        state: AppState,
+        renderer: GlassRenderer,
+        dpi: f32,
+        viewport_h_dip: f32,
+    ) -> Self {
+        Self {
+            state,
+            renderer: Some(renderer),
+            dpi,
+            viewport_h_dip,
+            tracking_mouse: false,
+            in_tray: false,
+            tray_icon_added: false,
+            applied_hotkey: None,
+            raw_hotkey: RawHotkey::default(),
+            was_minimized: false,
+            taskbar_created_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            tracked_monitor: monitor_snapshot(hwnd),
+            in_size_move: false,
+            recenter_on_refresh: false,
+            recenter_until: None,
+        }
+    }
+
+    pub fn recenter_pending(&self) -> bool {
+        self.recenter_until.is_some_and(|until| Instant::now() < until)
+    }
+
     pub fn compute_size(&self, hwnd: HWND) -> (i32, i32, f32) {
         window_size(&self.state, hwnd, self.dpi)
     }
@@ -103,6 +149,26 @@ impl WindowContext {
         (rect.right - rect.left, rect.bottom - rect.top) != (w_px, h_px)
     }
 
+    /// Updates the tracked monitor when the user moves the window, unless the previous
+    /// monitor's resolution or DPI changed (or it vanished) and we still need to recenter for it.
+    pub fn sync_tracked_monitor(&mut self, hwnd: HWND) {
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            return;
+        }
+        if let Some(prev) = self.tracked_monitor {
+            let prev_hmon = HMONITOR(prev.hmon as *mut _);
+            let Some(mi) = monitor_info(prev_hmon) else {
+                return;
+            };
+            if monitor_metrics_changed(prev, prev_hmon, &mi, hwnd) {
+                return;
+            }
+        }
+        if let Some(snap) = monitor_snapshot(hwnd) {
+            self.tracked_monitor = Some(snap);
+        }
+    }
+
     pub fn resize_renderer(&mut self, w_px: u32, h_px: u32, dpi: f32) {
         if let Some(r) = &mut self.renderer {
             if r.resize(w_px, h_px, dpi).is_err() {
@@ -129,8 +195,11 @@ impl WindowContext {
 
 /// Width and height in pixels, and the height in DIPs.
 pub fn window_size(state: &AppState, hwnd: HWND, dpi: f32) -> (i32, i32, f32) {
+    window_size_for_work_area(state, work_area_for(hwnd), dpi)
+}
+
+fn window_size_for_work_area(state: &AppState, wa: RECT, dpi: f32) -> (i32, i32, f32) {
     let scale = dpi / 96.0;
-    let wa = work_area_for(hwnd);
     let max_h_dip = (((wa.bottom - wa.top) as f32 / scale) - 24.0).max(280.0);
     let viewport_h_dip = compute_content_height(state).min(max_h_dip);
     let w_px = (WINDOW_WIDTH_DIP * scale).round() as i32;
@@ -167,7 +236,15 @@ pub fn minimize(hwnd: HWND, cell: &RefCell<WindowContext>) {
 }
 
 pub fn restore(hwnd: HWND, cell: &RefCell<WindowContext>) {
+    let was_iconic = unsafe { IsIconic(hwnd) }.as_bool();
+    if !was_iconic {
+        apply_resize_outside_borrow(hwnd, cell, true);
+    }
     show(hwnd, cell);
+    if was_iconic {
+        apply_resize_outside_borrow(hwnd, cell, true);
+    }
+    cell.borrow_mut().recenter_on_refresh = true;
     // Display settings may have changed while the window was hidden.
     unsafe {
         let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
@@ -189,7 +266,6 @@ pub fn toggle_by_hotkey(hwnd: HWND, cell: &RefCell<WindowContext>) {
         return;
     }
     cell.borrow_mut().state.open_page(Page::Display);
-    apply_resize_outside_borrow(hwnd, cell, false);
     // Windows only lets the app that received the last input come to the front.
     let no_movement = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
     unsafe {
@@ -222,23 +298,36 @@ pub fn show(hwnd: HWND, cell: &RefCell<WindowContext>) {
 }
 
 pub fn apply_dpi_change(hwnd: HWND, cell: &RefCell<WindowContext>, new_dpi: f32, suggested: &RECT) {
-    let (w_px, h_px) = {
+    let (w_px, h_px, recenter) = {
         let Ok(mut ctx) = cell.try_borrow_mut() else {
             unsafe {
                 let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
             }
             return;
         };
+        let same_monitor_scale_change = !ctx.in_size_move
+            && ctx.tracked_monitor.is_some_and(|prev| {
+                prev.hmon == monitor_for_window(hwnd).0 as isize && prev.dpi != new_dpi as u32
+            });
+        if same_monitor_scale_change {
+            ctx.recenter_until = Some(Instant::now() + RECENTER_WINDOW);
+            if let Some(tracked) = &mut ctx.tracked_monitor {
+                tracked.dpi = new_dpi as u32;
+            }
+        }
         ctx.dpi = new_dpi;
         let (w_px, h_px, vp) = ctx.compute_size(hwnd);
         ctx.viewport_h_dip = vp;
-        (w_px, h_px)
+        (w_px, h_px, !ctx.in_size_move && ctx.recenter_pending())
     };
     let wa = work_area_for(hwnd);
-    let max_x = (wa.right - w_px).max(wa.left);
-    let max_y = (wa.bottom - h_px).max(wa.top);
-    let x = suggested.left.clamp(wa.left, max_x);
-    let y = suggested.top.clamp(wa.top, max_y);
+    let (x, y) = if recenter {
+        centered_origin(wa, w_px, h_px)
+    } else {
+        let max_x = (wa.right - w_px).max(wa.left);
+        let max_y = (wa.bottom - h_px).max(wa.top);
+        (suggested.left.clamp(wa.left, max_x), suggested.top.clamp(wa.top, max_y))
+    };
     unsafe {
         let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -248,23 +337,60 @@ pub fn apply_dpi_change(hwnd: HWND, cell: &RefCell<WindowContext>, new_dpi: f32,
     }
 }
 
+fn monitor_metrics_changed(
+    prev: MonitorSnapshot,
+    hmon: HMONITOR,
+    mi: &MONITORINFO,
+    hwnd: HWND,
+) -> bool {
+    rect_size(mi.rcMonitor) != prev.size || monitor_dpi(hmon, hwnd) as u32 != prev.dpi
+}
+
+fn resolve_target_monitor(
+    hwnd: HWND,
+    tracked: Option<MonitorSnapshot>,
+) -> (HMONITOR, MONITORINFO, bool) {
+    let mut recenter = false;
+    if let Some(prev) = tracked {
+        let prev_hmon = HMONITOR(prev.hmon as *mut _);
+        match monitor_info(prev_hmon) {
+            Some(mi) if monitor_metrics_changed(prev, prev_hmon, &mi, hwnd) => {
+                return (prev_hmon, mi, true);
+            }
+            Some(_) => {}
+            None => recenter = true,
+        }
+    }
+    let cur_hmon = monitor_for_window(hwnd);
+    let cur_mi = monitor_info(cur_hmon).unwrap_or_else(fallback_monitor_info);
+    (cur_hmon, cur_mi, recenter)
+}
+
 pub fn apply_resize_outside_borrow(hwnd: HWND, cell: &RefCell<WindowContext>, recenter: bool) {
     // A minimized window has no usable position; restoring it triggers a refresh.
     if unsafe { IsIconic(hwnd) }.as_bool() {
         return;
     }
-    let (w_px, h_px, viewport_h_dip, dpi) = {
+    let (wa, w_px, h_px, viewport_h_dip, dpi, should_recenter) = {
         let Ok(mut ctx) = cell.try_borrow_mut() else {
             return;
         };
+        let (target_hmon, mi, display_changed) = resolve_target_monitor(hwnd, ctx.tracked_monitor);
+        if display_changed {
+            ctx.recenter_until = Some(Instant::now() + RECENTER_WINDOW);
+        }
         // Changing the scale in the app can send WM_DPICHANGED while the state is borrowed.
-        ctx.dpi = window_dpi(hwnd);
-        let (w_px, h_px, vp) = ctx.compute_size(hwnd);
+        ctx.dpi = monitor_dpi(target_hmon, hwnd);
+        let (w_px, h_px, vp) = window_size_for_work_area(&ctx.state, mi.rcWork, ctx.dpi);
         ctx.viewport_h_dip = vp;
-        (w_px, h_px, vp, ctx.dpi)
+        ctx.tracked_monitor = Some(MonitorSnapshot {
+            hmon: target_hmon.0 as isize,
+            size: rect_size(mi.rcMonitor),
+            dpi: ctx.dpi as u32,
+        });
+        (mi.rcWork, w_px, h_px, vp, ctx.dpi, recenter || display_changed)
     };
-    let wa = work_area_for(hwnd);
-    let (x, y) = if recenter {
+    let (x, y) = if should_recenter {
         centered_origin(wa, w_px, h_px)
     } else {
         clamped_origin(hwnd, wa, w_px, h_px)
@@ -276,6 +402,53 @@ pub fn apply_resize_outside_borrow(hwnd: HWND, cell: &RefCell<WindowContext>, re
         ctx.viewport_h_dip = viewport_h_dip;
         ctx.resize_renderer(w_px as u32, h_px as u32, dpi);
         let _ = ctx.redraw(hwnd);
+    }
+}
+
+pub enum PostAction {
+    None,
+    Minimize,
+    ApplyFocusMode,
+    Hotkey,
+    Restore,
+    TrayMenu,
+    Resize { recenter: bool },
+    StartCapture { resize: bool },
+    EndCapture,
+}
+
+impl PostAction {
+    /// Runs re-entrant Win32 calls after the `WindowContext` borrow is released.
+    pub fn execute(self, hwnd: HWND, cell: &RefCell<WindowContext>) {
+        match self {
+            PostAction::None => {}
+            PostAction::Minimize => minimize(hwnd, cell),
+            PostAction::ApplyFocusMode => {
+                show(hwnd, cell);
+                apply_resize_outside_borrow(hwnd, cell, false);
+            }
+            PostAction::Hotkey => toggle_by_hotkey(hwnd, cell),
+            PostAction::Restore => restore(hwnd, cell),
+            PostAction::TrayMenu => match tray::show_menu(hwnd) {
+                Some(TrayCommand::Open) => restore(hwnd, cell),
+                Some(TrayCommand::Exit) => unsafe {
+                    let _ = DestroyWindow(hwnd);
+                },
+                None => {}
+            },
+            PostAction::Resize { recenter } => apply_resize_outside_borrow(hwnd, cell, recenter),
+            PostAction::StartCapture { resize } => {
+                if resize {
+                    apply_resize_outside_borrow(hwnd, cell, false);
+                }
+                unsafe {
+                    SetCapture(hwnd);
+                }
+            }
+            PostAction::EndCapture => unsafe {
+                let _ = ReleaseCapture();
+            },
+        }
     }
 }
 

@@ -11,17 +11,18 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetForegroundWindow, GetMessageTime, GetMessageW, GetWindowLongPtrW, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
     KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SC_MINIMIZE, SIZE_MINIMIZED, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
+    SC_MINIMIZE, SIZE_MINIMIZED, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
     WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND,
-    WM_SYSKEYDOWN,
+    WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
@@ -29,30 +30,17 @@ use windows::core::{PCWSTR, w};
 use super::dwm::{apply_frosted_glass, centered_origin, primary_monitor_dpi, work_area_for};
 use super::renderer::GlassRenderer;
 use super::state::{AppState, ClickOutcome, WINDOW_WIDTH_DIP};
-use super::tray::{self, TrayCommand, WM_APP_TRAY};
+use super::tray::{self, WM_APP_TRAY};
 use super::window_context::{
-    CLASS_NAME, WM_APP_DEACTIVATED, WM_APP_DEFERRED_REFRESH, WM_APP_RESIZED, WM_APP_RESTORE, WindowContext,
-    apply_dpi_change, apply_resize_outside_borrow, lparam_dip, minimize, restore, show,
-    show_running_instance, toggle_by_hotkey, window_size,
+    CLASS_NAME, PostAction, WM_APP_DEACTIVATED, WM_APP_DEFERRED_REFRESH, WM_APP_RESIZED,
+    WM_APP_RESTORE, WindowContext, apply_dpi_change, apply_resize_outside_borrow, lparam_dip,
+    minimize, show, show_running_instance, window_size,
 };
 use crate::display::brightness::WM_APP_BRIGHTNESS;
 use crate::hotkey::pressed_modifiers;
-use crate::raw_hotkey::RawHotkey;
 use crate::start_menu;
 
 const TIMER_REVERT_ID: usize = 1;
-
-enum PostAction {
-    None,
-    Minimize,
-    ApplyFocusMode,
-    Hotkey,
-    Restore,
-    TrayMenu,
-    Resize { recenter: bool },
-    StartCapture { resize: bool },
-    EndCapture,
-}
 
 pub fn run_window(self_test: bool, autostart: bool) -> Result<(), String> {
     unsafe {
@@ -127,19 +115,7 @@ fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
     }
 
     let renderer = GlassRenderer::new(hwnd, w_px as u32, h_px as u32, dpi)?;
-    let mut ctx = WindowContext {
-        state,
-        renderer: Some(renderer),
-        dpi,
-        viewport_h_dip,
-        tracking_mouse: false,
-        in_tray: false,
-        tray_icon_added: false,
-        applied_hotkey: None,
-        raw_hotkey: RawHotkey::default(),
-        was_minimized: false,
-        taskbar_created_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
-    };
+    let mut ctx = WindowContext::new(hwnd, state, renderer, dpi, viewport_h_dip);
     if !self_test {
         ctx.state.attach_window(hwnd.0 as isize);
         let refreshed = [ctx.state.settings.refresh_autostart(), start_menu::refresh_shortcut()];
@@ -166,6 +142,7 @@ fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
     if autostart {
         minimize(hwnd, &cell);
     } else {
+        apply_resize_outside_borrow(hwnd, &cell, true);
         show(hwnd, &cell);
     }
     drop(cell);
@@ -279,11 +256,23 @@ unsafe extern "system" fn wnd_proc(
             WM_SIZE => {
                 let minimized = wparam.0 as u32 == SIZE_MINIMIZED;
                 if ctx.was_minimized && !minimized {
+                    ctx.recenter_on_refresh = true;
                     unsafe {
                         let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
                     }
                 }
                 ctx.was_minimized = minimized;
+            }
+            WM_ENTERSIZEMOVE => {
+                ctx.in_size_move = true;
+                ctx.recenter_until = None;
+            }
+            WM_EXITSIZEMOVE => {
+                ctx.in_size_move = false;
+                ctx.sync_tracked_monitor(hwnd);
+            }
+            WM_MOVE => {
+                ctx.sync_tracked_monitor(hwnd);
             }
             WM_APP_TRAY => {
                 match lparam.0 as u32 {
@@ -419,7 +408,7 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_APP_RESIZED => {
                 if ctx.has_wrong_size(hwnd) {
-                    post = PostAction::Resize { recenter: false };
+                    post = PostAction::Resize { recenter: ctx.recenter_pending() };
                 }
                 handled_result = Some(LRESULT(0));
             }
@@ -463,13 +452,15 @@ unsafe extern "system" fn wnd_proc(
                 }
                 handled_result = Some(LRESULT(0));
             }
-            // The taskbar changed its size, e.g. after a new display scale.
+            // The taskbar changed its size, e.g. after a new display scale or resolution change.
             WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETWORKAREA.0 => {
-                post = PostAction::Resize { recenter: false };
+                post = PostAction::Resize { recenter: ctx.recenter_pending() };
             }
             WM_DISPLAYCHANGE | WM_APP_DEFERRED_REFRESH => {
+                let recenter = ctx.recenter_on_refresh || ctx.recenter_pending();
+                ctx.recenter_on_refresh = false;
                 ctx.state.refresh_all();
-                post = PostAction::Resize { recenter: false };
+                post = PostAction::Resize { recenter };
                 handled_result = Some(LRESULT(0));
             }
             _ if msg == ctx.taskbar_created_msg => {
@@ -506,36 +497,7 @@ unsafe extern "system" fn wnd_proc(
         }
     }
 
-    // Execute re-entrant Win32 calls only after the RefCell borrow is released.
-    match post {
-        PostAction::None => {}
-        PostAction::Minimize => minimize(hwnd, cell),
-        PostAction::ApplyFocusMode => {
-            show(hwnd, cell);
-            apply_resize_outside_borrow(hwnd, cell, false);
-        }
-        PostAction::Hotkey => toggle_by_hotkey(hwnd, cell),
-        PostAction::Restore => restore(hwnd, cell),
-        PostAction::TrayMenu => match tray::show_menu(hwnd) {
-            Some(TrayCommand::Open) => restore(hwnd, cell),
-            Some(TrayCommand::Exit) => unsafe {
-                let _ = DestroyWindow(hwnd);
-            },
-            None => {}
-        },
-        PostAction::Resize { recenter } => apply_resize_outside_borrow(hwnd, cell, recenter),
-        PostAction::StartCapture { resize } => {
-            if resize {
-                apply_resize_outside_borrow(hwnd, cell, false);
-            }
-            unsafe {
-                SetCapture(hwnd);
-            }
-        }
-        PostAction::EndCapture => unsafe {
-            let _ = ReleaseCapture();
-        },
-    }
+    post.execute(hwnd, cell);
 
     match handled_result {
         Some(res) => res,
