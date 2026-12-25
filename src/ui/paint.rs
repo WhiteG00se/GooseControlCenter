@@ -170,7 +170,8 @@ fn draw_header(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32) {
     let min_rect = Rect::new(w - PAD - btn_size, y, btn_size, btn_size);
     draw_header_button(r, hov, &mut state.hit_zones, min_rect, false, HitId::MinimizeButton);
     let focus_rect = Rect::new(min_rect.x - btn_size - 6.0, y, btn_size, btn_size);
-    draw_header_button(r, hov, &mut state.hit_zones, focus_rect, state.focus_mode, HitId::FocusButton);
+    // Lit while the window stays open.
+    draw_header_button(r, hov, &mut state.hit_zones, focus_rect, !state.focus_mode, HitId::FocusButton);
 
     let (left_w, drag_x) = if state.page == Page::Home {
         let icon_size = 32.0;

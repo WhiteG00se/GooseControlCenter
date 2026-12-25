@@ -160,21 +160,19 @@ pub fn minimize(hwnd: HWND, cell: &RefCell<WindowContext>) {
 }
 
 pub fn restore(hwnd: HWND, cell: &RefCell<WindowContext>) {
-    {
-        let mut ctx = cell.borrow_mut();
-        ctx.state.focus_mode = ctx.state.settings.focus_mode;
-        let _ = ctx.redraw(hwnd);
+    show(hwnd, cell);
+    // Display settings may have changed while the window was hidden.
+    unsafe {
+        let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
     }
-    show_refreshed(hwnd, cell);
 }
 
-/// Brings up Display Config in focus mode, or hides it if it's already in front.
+/// Brings up Display Config, or hides it if it's already in front.
 pub fn toggle_by_hotkey(hwnd: HWND, cell: &RefCell<WindowContext>) {
     let in_front = {
         let ctx = cell.borrow();
         let s = &ctx.state;
         !ctx.in_tray
-            && s.focus_mode
             && s.page == Page::Display
             && s.pending_revert.is_none()
             && unsafe { GetForegroundWindow() } == hwnd
@@ -183,21 +181,9 @@ pub fn toggle_by_hotkey(hwnd: HWND, cell: &RefCell<WindowContext>) {
         minimize(hwnd, cell);
         return;
     }
-    {
-        let mut ctx = cell.borrow_mut();
-        ctx.state.focus_mode = true;
-        ctx.state.open_page(Page::Display);
-    }
+    cell.borrow_mut().state.open_page(Page::Display);
     apply_resize_outside_borrow(hwnd, cell, false);
-    show_refreshed(hwnd, cell);
-}
-
-fn show_refreshed(hwnd: HWND, cell: &RefCell<WindowContext>) {
-    show(hwnd, cell);
-    // Display settings may have changed while the window was hidden.
-    unsafe {
-        let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
-    }
+    restore(hwnd, cell);
 }
 
 /// Shows and activates the window with the taskbar button and z-order of the current mode.

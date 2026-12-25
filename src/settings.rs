@@ -15,14 +15,12 @@ pub const AUTOSTART_ARG: &str = "--autostart";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "GooseControlCenter";
 const KEY_START_WITH_WINDOWS: &str = "start_with_windows";
-const KEY_FOCUS_MODE: &str = "focus_mode";
 const KEY_DISPLAY_HOTKEY: &str = "display_config_hotkey";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
     pub start_with_windows: bool,
-    pub focus_mode: bool,
-    /// Opens Display Config in focus mode.
+    /// Opens Display Config.
     pub display_hotkey: Option<Hotkey>,
 }
 
@@ -70,7 +68,6 @@ impl Settings {
             let on = value.trim() == "true";
             match key.trim() {
                 KEY_START_WITH_WINDOWS => out.start_with_windows = on,
-                KEY_FOCUS_MODE => out.focus_mode = on,
                 KEY_DISPLAY_HOTKEY => out.display_hotkey = Hotkey::parse(value),
                 _ => {}
             }
@@ -80,9 +77,8 @@ impl Settings {
 
     fn serialize(&self) -> String {
         format!(
-            "{KEY_START_WITH_WINDOWS}={}\n{KEY_FOCUS_MODE}={}\n{KEY_DISPLAY_HOTKEY}={}\n",
+            "{KEY_START_WITH_WINDOWS}={}\n{KEY_DISPLAY_HOTKEY}={}\n",
             self.start_with_windows,
-            self.focus_mode,
             self.display_hotkey.map(Hotkey::serialize).unwrap_or_default()
         )
     }
@@ -129,14 +125,13 @@ mod tests {
     fn settings_round_trip() {
         let s = Settings {
             start_with_windows: true,
-            focus_mode: false,
             display_hotkey: Hotkey::new(0, 0x78),
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
         assert_eq!(Settings::parse(&Settings::default().serialize()), Settings::default());
         assert_eq!(
-            Settings::parse("junk\nfocus_mode = true\r\n"),
-            Settings { focus_mode: true, ..Settings::default() }
+            Settings::parse("junk\nstart_with_windows = true\r\n"),
+            Settings { start_with_windows: true, ..Settings::default() }
         );
     }
 }

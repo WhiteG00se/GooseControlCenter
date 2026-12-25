@@ -16,7 +16,8 @@ pub struct AppState {
     pub vrr: VrrState,
     pub pending_revert: Option<PendingRevert>,
     pub settings: Settings,
-    /// On top of other apps and not in the taskbar. The hotkey turns it on without saving it.
+    /// On top of other apps, not in the taskbar, and hidden by Esc, Enter or a click outside.
+    /// Always on after starting the app.
     pub focus_mode: bool,
     pub recording_hotkey: bool,
     /// Restored if Windows rejects the hotkey recorded in its place.
@@ -45,15 +46,14 @@ impl AppState {
         let backend = DisplayBackend::new();
         let displays = backend.enumerate_displays();
         let vrr = backend.query_vrr();
-        let settings = Settings::load();
         Self {
             backend,
             displays,
             selected_display: 0,
             vrr,
             pending_revert: None,
-            settings,
-            focus_mode: settings.focus_mode,
+            settings: Settings::load(),
+            focus_mode: true,
             recording_hotkey: false,
             replaced_hotkey: None,
             page: Page::Home,
@@ -301,7 +301,6 @@ impl AppState {
             HitId::MinimizeButton => return ClickOutcome::Minimize,
             HitId::FocusButton => {
                 self.focus_mode = !self.focus_mode;
-                self.change_settings(Settings { focus_mode: self.focus_mode, ..self.settings });
                 return ClickOutcome::ApplyFocusMode;
             }
             HitId::BackButton => {

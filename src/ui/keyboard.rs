@@ -44,7 +44,7 @@ impl AppState {
             return ClickOutcome::None;
         }
         if self.page == Page::Home {
-            return ClickOutcome::Minimize;
+            return ClickOutcome::None;
         }
         self.open_page(Page::Home);
         ClickOutcome::Resize
