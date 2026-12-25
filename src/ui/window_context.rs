@@ -5,14 +5,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW,
+    AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, PostMessageW, SW_HIDE,
     SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WS_EX_TOOLWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
-use super::dwm::{centered_origin, clamped_origin, work_area_for};
+use super::dwm::{centered_origin, clamped_origin, window_dpi, work_area_for};
 use super::pages::Page;
 use super::paint::{compute_content_height, paint};
 use super::renderer::GlassRenderer;
@@ -25,6 +25,8 @@ pub const WM_APP_DEFERRED_REFRESH: u32 = WM_APP + 11;
 pub const WM_APP_RESTORE: u32 = WM_APP + 13;
 /// Posted when the window loses activation.
 pub const WM_APP_DEACTIVATED: u32 = WM_APP + 14;
+/// Posted after every size change, including ones made by Windows.
+pub const WM_APP_RESIZED: u32 = WM_APP + 15;
 pub const CLASS_NAME: PCWSTR = w!("GooseControlCenterWindow");
 
 const HOTKEY_ID: i32 = 1;
@@ -82,6 +84,16 @@ impl WindowContext {
             self.state.set_error(format!("{} is already used by Windows or another app", key.label()));
         }
         failed
+    }
+
+    /// Windows can restore the previous window size after a display scale change.
+    pub fn has_wrong_size(&self, hwnd: HWND) -> bool {
+        let mut rect = RECT::default();
+        if unsafe { IsIconic(hwnd) }.as_bool() || unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return false;
+        }
+        let (w_px, h_px, _) = window_size(&self.state, hwnd, window_dpi(hwnd));
+        (rect.right - rect.left, rect.bottom - rect.top) != (w_px, h_px)
     }
 
     pub fn resize_renderer(&mut self, w_px: u32, h_px: u32, dpi: f32) {
@@ -247,6 +259,8 @@ pub fn apply_resize_outside_borrow(hwnd: HWND, cell: &RefCell<WindowContext>, re
         let Ok(mut ctx) = cell.try_borrow_mut() else {
             return;
         };
+        // Changing the scale in the app can send WM_DPICHANGED while the state is borrowed.
+        ctx.dpi = window_dpi(hwnd);
         let (w_px, h_px, vp) = ctx.compute_size(hwnd);
         ctx.viewport_h_dip = vp;
         (w_px, h_px, vp, ctx.dpi)

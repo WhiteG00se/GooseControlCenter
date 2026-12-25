@@ -198,11 +198,12 @@ impl GlassRenderer {
     pub fn resize(&mut self, width_px: u32, height_px: u32, dpi: f32) -> Result<(), String> {
         let w = width_px.max(1);
         let h = height_px.max(1);
+        let same_dpi = dpi == self.dpi;
         self.dpi = dpi;
         unsafe {
             self.ctx.SetDpi(dpi, dpi);
         }
-        if w == self.width_px && h == self.height_px {
+        if same_dpi && w == self.width_px && h == self.height_px {
             return Ok(());
         }
         self.width_px = w;

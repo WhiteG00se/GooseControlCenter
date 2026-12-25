@@ -17,10 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
     KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SC_MINIMIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
+    RegisterWindowMessageW, SC_MINIMIZE, SIZE_MINIMIZED, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, TranslateMessage,
     WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND,
     WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
@@ -31,12 +31,13 @@ use super::renderer::GlassRenderer;
 use super::state::{AppState, ClickOutcome, WINDOW_WIDTH_DIP};
 use super::tray::{self, TrayCommand, WM_APP_TRAY};
 use super::window_context::{
-    CLASS_NAME, WM_APP_DEACTIVATED, WM_APP_DEFERRED_REFRESH, WM_APP_RESTORE, WindowContext,
+    CLASS_NAME, WM_APP_DEACTIVATED, WM_APP_DEFERRED_REFRESH, WM_APP_RESIZED, WM_APP_RESTORE, WindowContext,
     apply_dpi_change, apply_resize_outside_borrow, lparam_dip, minimize, restore, show,
     show_running_instance, toggle_by_hotkey, window_size,
 };
 use crate::display::brightness::WM_APP_BRIGHTNESS;
 use crate::hotkey::pressed_modifiers;
+use crate::start_menu;
 
 const TIMER_REVERT_ID: usize = 1;
 
@@ -149,7 +150,8 @@ fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
     };
     if !self_test {
         ctx.state.attach_window(hwnd.0 as isize);
-        if let Err(e) = ctx.state.settings.refresh_autostart() {
+        let refreshed = [ctx.state.settings.refresh_autostart(), start_menu::refresh_shortcut()];
+        if let Some(e) = refreshed.into_iter().find_map(Result::err) {
             ctx.state.set_error(e);
         }
     }
@@ -238,6 +240,13 @@ unsafe extern "system" fn wnd_proc(
     if msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
         unsafe {
             let _ = PostMessageW(hwnd, WM_APP_DEACTIVATED, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    // Posted, because Windows can also resize the window while its state is borrowed.
+    if msg == WM_SIZE {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP_RESIZED, WPARAM(0), LPARAM(0));
         }
     }
 
@@ -408,6 +417,12 @@ unsafe extern "system" fn wnd_proc(
                 post = PostAction::Hotkey;
                 handled_result = Some(LRESULT(0));
             }
+            WM_APP_RESIZED => {
+                if ctx.has_wrong_size(hwnd) {
+                    post = PostAction::Resize { recenter: false };
+                }
+                handled_result = Some(LRESULT(0));
+            }
             WM_APP_DEACTIVATED => {
                 // A pending change needs an answer, so it stays visible.
                 if ctx.state.focus_mode
@@ -447,6 +462,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 handled_result = Some(LRESULT(0));
+            }
+            // The taskbar changed its size, e.g. after a new display scale.
+            WM_SETTINGCHANGE if wparam.0 as u32 == SPI_SETWORKAREA.0 => {
+                post = PostAction::Resize { recenter: false };
             }
             WM_DISPLAYCHANGE | WM_APP_DEFERRED_REFRESH => {
                 ctx.state.refresh_all();

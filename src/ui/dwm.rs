@@ -60,6 +60,10 @@ pub fn primary_monitor_dpi(hwnd: HWND) -> f32 {
     {
         return dpi_x as f32;
     }
+    window_dpi(hwnd)
+}
+
+pub fn window_dpi(hwnd: HWND) -> f32 {
     unsafe { GetDpiForWindow(hwnd) }.max(96) as f32
 }
 

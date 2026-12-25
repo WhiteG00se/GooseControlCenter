@@ -3,6 +3,7 @@
 mod display;
 mod hotkey;
 mod settings;
+mod start_menu;
 mod ui;
 
 use display::DisplayBackend;
