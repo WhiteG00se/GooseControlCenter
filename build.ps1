@@ -8,6 +8,10 @@ $ErrorActionPreference = 'Stop'
 
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { 'D:\AI\Tools\Rust\cargo' }
 $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { 'D:\AI\Tools\Rust\rustup' }
+$mingwHome = if ($env:LLVM_MINGW_HOME) { $env:LLVM_MINGW_HOME } else {
+    Get-ChildItem 'D:\AI\Tools\LLVM-MinGW' -Directory -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty FullName
+}
 
 if (-not (Test-Path (Join-Path $cargoHome 'bin\cargo.exe'))) {
     throw "cargo.exe not found under $cargoHome"
@@ -16,6 +20,12 @@ if (-not (Test-Path (Join-Path $cargoHome 'bin\cargo.exe'))) {
 $env:CARGO_HOME = $cargoHome
 $env:RUSTUP_HOME = $rustupHome
 $env:PATH = "$(Join-Path $cargoHome 'bin');$env:PATH"
+if (-not $env:WINDRES -and $mingwHome) {
+    $windresPath = Join-Path $mingwHome 'bin\x86_64-w64-mingw32-windres.exe'
+    if (Test-Path $windresPath) {
+        $env:WINDRES = $windresPath
+    }
+}
 
 $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
 $cargoArgs = @(switch ($Mode) {

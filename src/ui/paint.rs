@@ -143,7 +143,10 @@ fn draw_header(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32) {
     let close_rect = Rect::new(w - PAD - btn_size, y, btn_size, btn_size);
     state.header_drag_rect = Rect::new(0.0, 0.0, close_rect.x - 8.0, y + 32.0);
 
-    r.draw_text("Goose Control Center", PAD + 2.0, y, close_rect.x - PAD - 12.0, btn_size, TextStyle::Title, Align::Left, TEXT_PRIMARY);
+    let icon_size = 32.0;
+    r.draw_app_icon(PAD, y + (btn_size - icon_size) / 2.0, icon_size);
+    let title_x = PAD + icon_size + 8.0;
+    r.draw_text("Goose Control Center", title_x, y, close_rect.x - title_x - 10.0, btn_size, TextStyle::Title, Align::Left, TEXT_PRIMARY);
     draw_close_button(r, state.hovered, &mut state.hit_zones, close_rect);
 }
 

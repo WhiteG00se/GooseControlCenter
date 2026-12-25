@@ -1,4 +1,5 @@
 mod dwm;
+mod icon;
 pub mod paint;
 pub mod renderer;
 pub mod state;

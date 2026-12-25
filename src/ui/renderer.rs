@@ -6,7 +6,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_OPTIONS,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device,
+    ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -31,6 +32,8 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{Interface, PCWSTR};
+
+use super::icon::load_app_icon;
 
 #[derive(Clone, Copy)]
 pub struct Rgba(pub f32, pub f32, pub f32, pub f32);
@@ -76,6 +79,7 @@ pub struct GlassRenderer {
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     brush: ID2D1SolidColorBrush,
+    app_icon: ID2D1Bitmap1,
     fmt_title: IDWriteTextFormat,
     fmt_body: IDWriteTextFormat,
     fmt_body_med: IDWriteTextFormat,
@@ -153,6 +157,8 @@ impl GlassRenderer {
         let brush = unsafe { ctx.CreateSolidColorBrush(&Rgba(1.0, 1.0, 1.0, 1.0).to_d2d(), None) }
             .map_err(|e| format!("CreateSolidColorBrush: {e}"))?;
 
+        let app_icon = load_app_icon(&ctx)?;
+
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
             .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
 
@@ -172,6 +178,7 @@ impl GlassRenderer {
             _dcomp_target: dcomp_target,
             _dcomp_visual: dcomp_visual,
             brush,
+            app_icon,
             fmt_title,
             fmt_body,
             fmt_body_med,
@@ -337,6 +344,25 @@ impl GlassRenderer {
                 D2D_POINT_2F { x: x2, y: y2 },
                 &self.brush,
                 width,
+                None,
+            );
+        }
+    }
+
+    pub fn draw_app_icon(&self, x: f32, y: f32, size: f32) {
+        let rect = D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + size,
+            bottom: y + size,
+        };
+        unsafe {
+            self.ctx.DrawBitmap(
+                &self.app_icon,
+                Some(&rect),
+                1.0,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
                 None,
             );
         }
