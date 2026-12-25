@@ -425,6 +425,7 @@ unsafe extern "system" fn wnd_proc(
                     if !ctx.tray_icon_added {
                         ctx.tray_icon_added = tray::add_icon(hwnd);
                     }
+                    ctx.state.tick_brightness_hold();
                     if ctx.state.tick_revert_timer() {
                         if (prev_revert && ctx.state.pending_revert.is_none())
                             || prev_err != ctx.state.error_text.is_some()

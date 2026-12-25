@@ -1,3 +1,4 @@
+use super::display_actions::BrightnessHold;
 use super::pages::Page;
 use super::widgets::{DROPDOWN_MAX_VISIBLE, HitId, HitZone, OpenDropdown, Rect};
 use crate::display::brightness::{BrightnessEvent, BrightnessTarget, BrightnessWorker};
@@ -35,6 +36,7 @@ pub struct AppState {
     pub error_text: Option<String>,
     /// Displays changed since the last read request, whose results would be outdated.
     brightness_edited: Vec<String>,
+    pub brightness_hold: Option<BrightnessHold>,
     brightness_worker: Option<BrightnessWorker>,
 }
 
@@ -68,6 +70,7 @@ impl AppState {
             hit_zones: Vec::new(),
             error_text: None,
             brightness_edited: Vec::new(),
+            brightness_hold: None,
             brightness_worker: None,
         }
     }
@@ -111,7 +114,7 @@ impl AppState {
         self.request_brightness_refresh();
     }
 
-    fn request_brightness_refresh(&mut self) {
+    pub fn request_brightness_refresh(&mut self) {
         self.brightness_edited.clear();
         let Some(worker) = &self.brightness_worker else {
             return;
@@ -142,16 +145,17 @@ impl AppState {
         for ev in events {
             match ev {
                 BrightnessEvent::Loaded { gdi_name, state } => {
+                    let outdated = self.brightness_edited.contains(&gdi_name)
+                        || self.is_brightness_held(&gdi_name)
+                        || (self.dragging_brightness && gdi_name == selected_gdi);
                     if let Some(d) = self.displays.iter_mut().find(|d| d.gdi_name == gdi_name) {
-                        let outdated = self.brightness_edited.contains(&gdi_name)
-                            || (self.dragging_brightness && gdi_name == selected_gdi);
                         if !outdated {
                             d.brightness = state;
                         }
                     }
                 }
                 BrightnessEvent::SetFailed { gdi_name, message } => {
-                    if gdi_name == selected_gdi {
+                    if gdi_name == selected_gdi && !self.is_brightness_held(&gdi_name) {
                         self.set_error(message);
                     }
                 }
@@ -248,6 +252,16 @@ impl AppState {
         if !self.brightness_edited.contains(&d.gdi_name) {
             self.brightness_edited.push(d.gdi_name.clone());
         }
+        if let Some(hold) = self.brightness_hold.as_mut().filter(|h| h.gdi_name == d.gdi_name) {
+            hold.percent = pct;
+        }
+        if let Some(d) = self.current_display() {
+            self.send_brightness(d, pct);
+        }
+        self.clear_error();
+    }
+
+    pub fn send_brightness(&self, d: &DisplayInfo, pct: u32) {
         let target = BrightnessTarget {
             gdi_name: d.gdi_name.clone(),
             hmonitor: d.hmonitor,
@@ -256,7 +270,6 @@ impl AppState {
         if let Some(worker) = &self.brightness_worker {
             worker.request_set(&target, pct);
         }
-        self.clear_error();
     }
 
     pub fn handle_click(&mut self, x: f32, y: f32) -> ClickOutcome {

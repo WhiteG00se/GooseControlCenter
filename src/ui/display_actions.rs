@@ -1,7 +1,19 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::state::{AppState, REVERT_TIMEOUT_SECS};
 use crate::display::{ColorDepth, ColorFormat, DynamicRange, Resolution};
+
+const BRIGHTNESS_HOLD_INTERVAL: Duration = Duration::from_secs(1);
+const BRIGHTNESS_HOLD_WRITES: u32 = 8;
+
+/// Monitors keep a separate brightness for HDR and load it a few seconds after switching,
+/// so the previous brightness is written repeatedly for a while.
+pub struct BrightnessHold {
+    pub gdi_name: String,
+    pub percent: u32,
+    writes_left: u32,
+    next_at: Instant,
+}
 
 impl AppState {
     pub fn apply_resolution_index(&mut self, idx: usize) {
@@ -76,10 +88,39 @@ impl AppState {
         let target = !d.hdr.enabled;
         match self.backend.set_hdr(&d, target) {
             Ok(()) => {
+                if d.brightness.supported {
+                    self.brightness_hold = Some(BrightnessHold {
+                        gdi_name: d.gdi_name.clone(),
+                        percent: d.brightness.value,
+                        writes_left: BRIGHTNESS_HOLD_WRITES,
+                        next_at: Instant::now() + BRIGHTNESS_HOLD_INTERVAL,
+                    });
+                }
                 self.clear_error();
                 self.refresh_all();
             }
             Err(e) => self.set_error(e),
+        }
+    }
+
+    pub fn is_brightness_held(&self, gdi_name: &str) -> bool {
+        self.brightness_hold.as_ref().is_some_and(|h| h.gdi_name == gdi_name)
+    }
+
+    pub fn tick_brightness_hold(&mut self) {
+        let Some(hold) = self.brightness_hold.as_mut().filter(|h| Instant::now() >= h.next_at) else {
+            return;
+        };
+        if hold.writes_left == 0 {
+            self.brightness_hold = None;
+            self.request_brightness_refresh();
+            return;
+        }
+        hold.writes_left -= 1;
+        hold.next_at = Instant::now() + BRIGHTNESS_HOLD_INTERVAL;
+        let (gdi_name, percent) = (hold.gdi_name.clone(), hold.percent);
+        if let Some(d) = self.displays.iter().find(|d| d.gdi_name == gdi_name) {
+            self.send_brightness(d, percent);
         }
     }
 
