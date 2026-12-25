@@ -15,85 +15,48 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HTCLIENT, HTCAPTION, IDC_ARROW, IDC_HAND,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND,
     KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    RegisterWindowMessageW, SC_MINIMIZE, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE,
+    SW_SHOW, SW_SHOWMINNOACTIVE, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_POPUP,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND,
+    WM_TIMER, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
-use super::dwm::{
-    apply_frosted_glass, centered_origin, clamped_origin, primary_monitor_dpi, work_area_for,
-};
-use super::paint::{compute_content_height, paint};
+use super::dwm::{apply_frosted_glass, centered_origin, primary_monitor_dpi, work_area_for};
+use super::pages::Page;
 use super::renderer::GlassRenderer;
 use super::state::{AppState, ClickOutcome, WINDOW_WIDTH_DIP};
+use super::tray::{self, TrayCommand, WM_APP_TRAY};
+use super::window_context::{
+    CLASS_NAME, WM_APP_DEFERRED_REFRESH, WM_APP_RESTORE, WindowContext, apply_resize_outside_borrow,
+    close, lparam_dip, minimize, restore, show_running_instance, window_size,
+};
 use crate::display::brightness::WM_APP_BRIGHTNESS;
 
 const TIMER_REVERT_ID: usize = 1;
-const WM_APP_DEFERRED_REFRESH: u32 = WM_APP + 11;
-
-struct WindowContext {
-    state: AppState,
-    renderer: Option<GlassRenderer>,
-    dpi: f32,
-    viewport_h_dip: f32,
-    tracking_mouse: bool,
-}
-
-impl WindowContext {
-    fn compute_size(&self, hwnd: HWND) -> (i32, i32, f32) {
-        let scale = self.dpi / 96.0;
-        let wa = work_area_for(hwnd);
-        let max_h_dip = (((wa.bottom - wa.top) as f32 / scale) - 24.0).max(280.0);
-        let viewport_h_dip = compute_content_height(&self.state).min(max_h_dip);
-        let w_px = (WINDOW_WIDTH_DIP * scale).round() as i32;
-        let h_px = (viewport_h_dip * scale).round() as i32;
-        (w_px, h_px, viewport_h_dip)
-    }
-
-    fn resize_renderer(&mut self, w_px: u32, h_px: u32, dpi: f32) {
-        if let Some(r) = &mut self.renderer {
-            if r.resize(w_px, h_px, dpi).is_err() {
-                self.renderer = None;
-            }
-        }
-    }
-
-    fn redraw(&mut self, hwnd: HWND) -> Result<(), String> {
-        if let Some(r) = &self.renderer {
-            if paint(r, &mut self.state, self.viewport_h_dip).is_ok() {
-                return Ok(());
-            }
-        }
-        // Release the previous IDCompositionTarget before creating a replacement.
-        self.renderer = None;
-        let (w_px, h_px, _) = self.compute_size(hwnd);
-        let rebuilt = GlassRenderer::new(hwnd, w_px as u32, h_px as u32, self.dpi)?;
-        let res = paint(&rebuilt, &mut self.state, self.viewport_h_dip);
-        self.renderer = Some(rebuilt);
-        res
-    }
-}
 
 enum PostAction {
     None,
     Close,
+    Minimize,
+    Restore,
+    TrayMenu,
     Resize { recenter: bool },
     StartCapture { resize: bool },
     EndCapture,
 }
 
-pub fn run_window(self_test: bool) -> Result<(), String> {
+pub fn run_window(self_test: bool, autostart: bool) -> Result<(), String> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let result = run_window_inner(self_test);
+    let result = run_window_inner(self_test, autostart);
 
     unsafe {
         CoUninitialize();
@@ -101,11 +64,12 @@ pub fn run_window(self_test: bool) -> Result<(), String> {
     result
 }
 
-fn run_window_inner(self_test: bool) -> Result<(), String> {
+fn run_window_inner(self_test: bool, autostart: bool) -> Result<(), String> {
+    if !self_test && show_running_instance() {
+        return Ok(());
+    }
     let hinstance =
         unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
-    let class_name: Vec<u16> = "GooseControlCenterWindow\0".encode_utf16().collect();
-    let title: Vec<u16> = "Goose Control Center\0".encode_utf16().collect();
 
     let app_icon = unsafe { LoadIconW(hinstance, PCWSTR(1 as *const u16)).unwrap_or_default() };
     let wc = WNDCLASSW {
@@ -114,21 +78,21 @@ fn run_window_inner(self_test: bool) -> Result<(), String> {
         hInstance: hinstance.into(),
         hIcon: app_icon,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
-        lpszClassName: PCWSTR(class_name.as_ptr()),
+        lpszClassName: CLASS_NAME,
         ..Default::default()
     };
     unsafe {
         RegisterClassW(&wc);
     }
 
-    let state = AppState::new();
-    let style = WS_POPUP;
+    // The minimize box lets a click on the taskbar button minimize the window.
+    let style = WS_POPUP | WS_MINIMIZEBOX;
     let ex_style = WS_EX_NOREDIRECTIONBITMAP;
     let hwnd = unsafe {
         CreateWindowExW(
             ex_style,
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
+            CLASS_NAME,
+            w!("Goose Control Center"),
             style,
             -32000,
             -32000,
@@ -141,19 +105,16 @@ fn run_window_inner(self_test: bool) -> Result<(), String> {
         )
     }
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
+    // Queried after creating the window, so a second start finds it right away.
+    let state = AppState::new();
 
     apply_frosted_glass(hwnd);
 
     let dpi = primary_monitor_dpi(hwnd);
-    let scale = dpi / 96.0;
-    let wa = work_area_for(hwnd);
-    let max_h_dip = (((wa.bottom - wa.top) as f32 / scale) - 24.0).max(280.0);
-    let viewport_h_dip = compute_content_height(&state).min(max_h_dip);
-    let w_px = (WINDOW_WIDTH_DIP * scale).round() as i32;
-    let h_px = (viewport_h_dip * scale).round() as i32;
+    let (w_px, h_px, viewport_h_dip) = window_size(&state, hwnd, dpi);
 
     if !self_test {
-        let (x, y) = centered_origin(wa, w_px, h_px);
+        let (x, y) = centered_origin(work_area_for(hwnd), w_px, h_px);
         unsafe {
             let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER);
         }
@@ -178,13 +139,20 @@ fn run_window_inner(self_test: bool) -> Result<(), String> {
         dpi,
         viewport_h_dip,
         tracking_mouse: false,
+        in_tray: false,
+        was_minimized: false,
+        taskbar_created_msg: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
     };
     if !self_test {
         ctx.state.attach_window(hwnd.0 as isize);
+        if let Err(e) = ctx.state.settings.refresh_autostart() {
+            ctx.state.set_error(e);
+        }
     }
     ctx.redraw(hwnd)?;
 
-    let cell_ptr = Rc::into_raw(Rc::new(RefCell::new(ctx)));
+    let cell = Rc::new(RefCell::new(ctx));
+    let cell_ptr = Rc::into_raw(cell.clone());
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, cell_ptr as isize);
     }
@@ -196,8 +164,15 @@ fn run_window_inner(self_test: bool) -> Result<(), String> {
         return Ok(());
     }
 
+    if autostart {
+        minimize(hwnd, &cell, SW_SHOWMINNOACTIVE);
+    } else {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+    }
+    drop(cell);
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
         SetTimer(hwnd, TIMER_REVERT_ID, 250, None);
     }
 
@@ -210,38 +185,6 @@ fn run_window_inner(self_test: bool) -> Result<(), String> {
     }
 
     Ok(())
-}
-
-fn apply_resize_outside_borrow(hwnd: HWND, cell: &RefCell<WindowContext>, recenter: bool) {
-    let (w_px, h_px, viewport_h_dip, dpi) = {
-        let Ok(mut ctx) = cell.try_borrow_mut() else {
-            return;
-        };
-        let (w_px, h_px, vp) = ctx.compute_size(hwnd);
-        ctx.viewport_h_dip = vp;
-        (w_px, h_px, vp, ctx.dpi)
-    };
-    let wa = work_area_for(hwnd);
-    let (x, y) = if recenter {
-        centered_origin(wa, w_px, h_px)
-    } else {
-        clamped_origin(hwnd, wa, w_px, h_px)
-    };
-    unsafe {
-        let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    if let Ok(mut ctx) = cell.try_borrow_mut() {
-        ctx.viewport_h_dip = viewport_h_dip;
-        ctx.resize_renderer(w_px as u32, h_px as u32, dpi);
-        let _ = ctx.redraw(hwnd);
-    }
-}
-
-fn lparam_dip(lparam: LPARAM, dpi: f32) -> (f32, f32) {
-    let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
-    let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-    let scale = dpi / 96.0;
-    (x_px / scale, y_px / scale)
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -267,6 +210,7 @@ unsafe extern "system" fn wnd_proc(
             let _ = KillTimer(hwnd, TIMER_REVERT_ID);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         }
+        tray::remove_icon(hwnd);
         let rc = unsafe { Rc::from_raw(ptr) };
         if let Ok(mut ctx) = rc.try_borrow_mut() {
             if ctx.state.pending_revert.is_some() {
@@ -331,6 +275,39 @@ unsafe extern "system" fn wnd_proc(
         };
 
         match msg {
+            WM_SYSCOMMAND
+                if (wparam.0 & 0xFFF0) as u32 == SC_MINIMIZE
+                    && ctx.state.settings.minimize_to_tray =>
+            {
+                post = PostAction::Minimize;
+                handled_result = Some(LRESULT(0));
+            }
+            // Alt+F4 or closing from the taskbar.
+            WM_CLOSE => {
+                post = PostAction::Close;
+                handled_result = Some(LRESULT(0));
+            }
+            WM_SIZE => {
+                let minimized = wparam.0 as u32 == SIZE_MINIMIZED;
+                if ctx.was_minimized && !minimized {
+                    unsafe {
+                        let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
+                    }
+                }
+                ctx.was_minimized = minimized;
+            }
+            WM_APP_TRAY => {
+                match lparam.0 as u32 {
+                    WM_LBUTTONUP => post = PostAction::Restore,
+                    WM_RBUTTONUP => post = PostAction::TrayMenu,
+                    _ => {}
+                }
+                handled_result = Some(LRESULT(0));
+            }
+            WM_APP_RESTORE => {
+                post = PostAction::Restore;
+                handled_result = Some(LRESULT(0));
+            }
             WM_NCHITTEST => {
                 let mut pt = POINT {
                     x: (lparam.0 & 0xFFFF) as i16 as i32,
@@ -418,6 +395,11 @@ unsafe extern "system" fn wnd_proc(
                 let prev_err = ctx.state.error_text.is_some();
                 match ctx.state.handle_click(x, y) {
                     ClickOutcome::Close => post = PostAction::Close,
+                    ClickOutcome::Minimize => {
+                        ctx.state.hovered = None;
+                        let _ = ctx.redraw(hwnd);
+                        post = PostAction::Minimize;
+                    }
                     ClickOutcome::StartDrag => {
                         let resize = prev_err != ctx.state.error_text.is_some();
                         if !resize {
@@ -465,6 +447,9 @@ unsafe extern "system" fn wnd_proc(
                     } else if ctx.state.pending_revert.is_some() {
                         ctx.state.revert_pending_change();
                         post = PostAction::Resize { recenter: false };
+                    } else if ctx.state.page != Page::Home {
+                        ctx.state.open_page(Page::Home);
+                        post = PostAction::Resize { recenter: false };
                     } else {
                         post = PostAction::Close;
                     }
@@ -506,6 +491,9 @@ unsafe extern "system" fn wnd_proc(
                 post = PostAction::Resize { recenter: false };
                 handled_result = Some(LRESULT(0));
             }
+            _ if msg == ctx.taskbar_created_msg && ctx.in_tray => {
+                tray::add_icon(hwnd);
+            }
             _ => {}
         }
     }
@@ -513,8 +501,15 @@ unsafe extern "system" fn wnd_proc(
     // Execute re-entrant Win32 calls only after the RefCell borrow is released.
     match post {
         PostAction::None => {}
-        PostAction::Close => unsafe {
-            let _ = DestroyWindow(hwnd);
+        PostAction::Close => close(hwnd, cell),
+        PostAction::Minimize => minimize(hwnd, cell, SW_MINIMIZE),
+        PostAction::Restore => restore(hwnd, cell),
+        PostAction::TrayMenu => match tray::show_menu(hwnd) {
+            Some(TrayCommand::Open) => restore(hwnd, cell),
+            Some(TrayCommand::Exit) => unsafe {
+                let _ = DestroyWindow(hwnd);
+            },
+            None => {}
         },
         PostAction::Resize { recenter } => apply_resize_outside_borrow(hwnd, cell, recenter),
         PostAction::StartCapture { resize } => {

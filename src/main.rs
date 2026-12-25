@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod display;
+mod settings;
 mod ui;
 
 use display::DisplayBackend;
@@ -17,7 +18,8 @@ fn main() {
     }
 
     let self_test = args.iter().any(|a| a == "--self-test");
-    if let Err(err) = ui::run(self_test) {
+    let autostart = args.iter().any(|a| a == settings::AUTOSTART_ARG);
+    if let Err(err) = ui::run(self_test, autostart) {
         if self_test {
             eprintln!("Goose Control Center error: {err}");
         } else {

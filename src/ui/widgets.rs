@@ -1,3 +1,4 @@
+use super::pages::Page;
 use super::renderer::{Align, GlassRenderer, Rgba, TextStyle};
 use crate::display::DisplayInfo;
 
@@ -44,6 +45,11 @@ impl Rect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitId {
     CloseButton,
+    MinimizeButton,
+    BackButton,
+    OpenPage(Page),
+    StartWithWindowsToggle,
+    MinimizeToTrayToggle,
     MonitorTab(usize),
     RevertKeep,
     RevertUndo,
@@ -78,17 +84,19 @@ pub struct HitZone {
     pub enabled: bool,
 }
 
-pub fn draw_close_button(
+pub fn draw_header_button(
     r: &GlassRenderer,
     hovered_id: Option<HitId>,
     zones: &mut Vec<HitZone>,
     rect: Rect,
+    id: HitId,
 ) {
-    let hovered = hovered_id == Some(HitId::CloseButton);
-    let bg = if hovered {
-        Rgba::new(235, 85, 85, 0.35)
-    } else {
-        CTRL_BG
+    let hovered = hovered_id == Some(id);
+    let is_close = id == HitId::CloseButton;
+    let bg = match (hovered, is_close) {
+        (true, true) => Rgba::new(235, 85, 85, 0.35),
+        (true, false) => CTRL_HOVER,
+        (false, _) => CTRL_BG,
     };
     r.fill_round_rect(rect.x, rect.y, rect.w, rect.h, 7.0, bg);
 
@@ -96,10 +104,19 @@ pub fn draw_close_button(
     let cy = rect.y + rect.h * 0.5;
     let col = if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY };
     let d = 4.5;
-    r.draw_line(cx - d, cy - d, cx + d, cy + d, 1.4, col);
-    r.draw_line(cx + d, cy - d, cx - d, cy + d, 1.4, col);
+    match id {
+        HitId::CloseButton => {
+            r.draw_line(cx - d, cy - d, cx + d, cy + d, 1.4, col);
+            r.draw_line(cx + d, cy - d, cx - d, cy + d, 1.4, col);
+        }
+        HitId::BackButton => {
+            r.draw_line(cx + 2.0, cy - d, cx - 2.5, cy, 1.4, col);
+            r.draw_line(cx - 2.5, cy, cx + 2.0, cy + d, 1.4, col);
+        }
+        _ => r.draw_line(cx - d, cy, cx + d, cy, 1.4, col),
+    }
     zones.push(HitZone {
-        id: HitId::CloseButton,
+        id,
         rect,
         enabled: true,
     });

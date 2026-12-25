@@ -1,31 +1,34 @@
+use super::pages::{Page, draw_home, draw_settings, home_height, settings_height};
 use super::renderer::{Align, GlassRenderer, Rgba, TextStyle};
 use super::state::{AppState, WINDOW_WIDTH_DIP};
 use super::widgets::{
     ACCENT, CARD_BG, CARD_BORDER, CTRL_ACTIVE_BG, CTRL_ACTIVE_BORDER, CTRL_HOVER, ERROR_TEXT,
     HitId, HitZone, OpenDropdown, ROW_H, Rect, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WARN_BG,
-    WARN_BORDER, WINDOW_BG, WINDOW_FROST_TOP, draw_close_button, draw_dropdown_button,
-    draw_dropdown_popup, draw_pill, draw_toggle_row,
+    WARN_BORDER, WINDOW_BG, WINDOW_FROST_TOP, draw_dropdown_button, draw_dropdown_popup,
+    draw_header_button, draw_pill, draw_toggle_row,
 };
 use crate::display::DisplayInfo;
 
-const PAD: f32 = 18.0;
+pub const PAD: f32 = 18.0;
 const HEADER_BOTTOM: f32 = PAD + 30.0 + 10.0;
-const CARD_PAD: f32 = 14.0;
-const CARD_GAP: f32 = 10.0;
-const ROW_GAP: f32 = 8.0;
+pub const CARD_PAD: f32 = 14.0;
+pub const CARD_GAP: f32 = 10.0;
+pub const ROW_GAP: f32 = 8.0;
 const ADVANCED_HEADER_H: f32 = 38.0;
+const REVERT_BANNER_H: f32 = 44.0;
+/// Mode, Brightness, HDR, VRR
+const DISPLAY_ROWS: usize = 4;
 
 pub fn compute_content_height(state: &AppState) -> f32 {
     let mut h = HEADER_BOTTOM;
-    let strip_h = if state.displays.len() > 1 { 42.0 } else { 34.0 };
-    h += strip_h + CARD_GAP;
     if state.pending_revert.is_some() {
-        h += 44.0 + CARD_GAP;
+        h += REVERT_BANNER_H + CARD_GAP;
     }
-    // Main card: Mode (Res @ Hz), Brightness, HDR, VRR (4 rows)
-    h += main_card_height(4) + CARD_GAP;
-    // Collapsible Advanced section
-    h += advanced_card_height(state.advanced_expanded);
+    h += match state.page {
+        Page::Home => home_height(),
+        Page::Display => display_height(state),
+        Page::Settings => settings_height(),
+    };
     if state.error_text.is_some() {
         h += 10.0 + 20.0;
     }
@@ -33,7 +36,19 @@ pub fn compute_content_height(state: &AppState) -> f32 {
     h.ceil()
 }
 
-fn main_card_height(rows: usize) -> f32 {
+fn display_height(state: &AppState) -> f32 {
+    monitor_strip_height(state)
+        + CARD_GAP
+        + card_height(DISPLAY_ROWS)
+        + CARD_GAP
+        + advanced_card_height(state.advanced_expanded)
+}
+
+fn monitor_strip_height(state: &AppState) -> f32 {
+    if state.displays.len() > 1 { 42.0 } else { 34.0 }
+}
+
+pub fn card_height(rows: usize) -> f32 {
     CARD_PAD * 2.0 + (rows as f32) * ROW_H + ((rows.saturating_sub(1)) as f32) * ROW_GAP
 }
 
@@ -65,31 +80,25 @@ pub fn paint(r: &GlassRenderer, state: &mut AppState, viewport_h: f32) -> Result
     r.push_clip(0.0, body_top, w, body_h);
 
     let mut y = body_top - state.scroll_y;
-    let strip_h = if state.displays.len() > 1 { 42.0 } else { 34.0 };
-    draw_monitor_strip(r, state, w, y, strip_h);
-    y += strip_h + CARD_GAP;
-
     if state.pending_revert.is_some() {
         draw_revert_banner(r, state, w, y);
-        y += 44.0 + CARD_GAP;
+        y += REVERT_BANNER_H + CARD_GAP;
     }
 
     let mut dropdown_anchor = Rect::default();
-    if let Some(display) = state.current_display().cloned() {
-        let main_h = main_card_height(4);
-        if let Some(anchor) = draw_main_card(r, state, &display, w, y, main_h) {
-            dropdown_anchor = anchor;
+    match state.page {
+        Page::Home => {
+            draw_home(r, state, y);
+            y += home_height();
         }
-        y += main_h + CARD_GAP;
-
-        let adv_h = advanced_card_height(state.advanced_expanded);
-        if let Some(anchor) = draw_advanced_card(r, state, &display, w, y, adv_h) {
-            dropdown_anchor = anchor;
+        Page::Display => {
+            dropdown_anchor = draw_display(r, state, w, y).unwrap_or_default();
+            y += display_height(state);
         }
-        y += adv_h;
-    } else {
-        r.draw_text("No active displays detected", PAD, y + 20.0, w - PAD * 2.0, 30.0, TextStyle::Body, Align::Center, TEXT_SECONDARY);
-        y += 80.0;
+        Page::Settings => {
+            draw_settings(r, state, y);
+            y += settings_height();
+        }
     }
 
     if let Some(err) = &state.error_text {
@@ -97,7 +106,7 @@ pub fn paint(r: &GlassRenderer, state: &mut AppState, viewport_h: f32) -> Result
     }
 
     state.hit_zones.retain_mut(|z| {
-        if z.id == HitId::CloseButton {
+        if matches!(z.id, HitId::CloseButton | HitId::MinimizeButton | HitId::BackButton) {
             return true;
         }
         let top = z.rect.y.max(body_top);
@@ -138,16 +147,46 @@ pub fn paint(r: &GlassRenderer, state: &mut AppState, viewport_h: f32) -> Result
     r.end_frame()
 }
 
+/// Returns the button rect of the open dropdown, if any.
+fn draw_display(r: &GlassRenderer, state: &mut AppState, w: f32, mut y: f32) -> Option<Rect> {
+    let strip_h = monitor_strip_height(state);
+    draw_monitor_strip(r, state, w, y, strip_h);
+    y += strip_h + CARD_GAP;
+
+    let Some(display) = state.current_display().cloned() else {
+        r.draw_text("No active displays detected", PAD, y + 20.0, w - PAD * 2.0, 30.0, TextStyle::Body, Align::Center, TEXT_SECONDARY);
+        return None;
+    };
+    let main_h = card_height(DISPLAY_ROWS);
+    let main_anchor = draw_main_card(r, state, &display, w, y, main_h);
+    y += main_h + CARD_GAP;
+    let adv_h = advanced_card_height(state.advanced_expanded);
+    draw_advanced_card(r, state, &display, w, y, adv_h).or(main_anchor)
+}
+
 fn draw_header(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32) {
     let btn_size = 28.0;
-    let close_rect = Rect::new(w - PAD - btn_size, y, btn_size, btn_size);
-    state.header_drag_rect = Rect::new(0.0, 0.0, close_rect.x - 8.0, y + 32.0);
+    let hov = state.hovered;
+    let mut right_rect = Rect::new(w - PAD - btn_size, y, btn_size, btn_size);
+    // Closing only hides the window in tray mode, so "-" takes the slot of the X.
+    if !state.settings.minimize_to_tray {
+        draw_header_button(r, hov, &mut state.hit_zones, right_rect, HitId::CloseButton);
+        right_rect.x -= btn_size + 6.0;
+    }
+    draw_header_button(r, hov, &mut state.hit_zones, right_rect, HitId::MinimizeButton);
 
-    let icon_size = 32.0;
-    r.draw_app_icon(PAD, y + (btn_size - icon_size) / 2.0, icon_size);
-    let title_x = PAD + icon_size + 8.0;
-    r.draw_text("Goose Control Center", title_x, y, close_rect.x - title_x - 10.0, btn_size, TextStyle::Title, Align::Left, TEXT_PRIMARY);
-    draw_close_button(r, state.hovered, &mut state.hit_zones, close_rect);
+    let (left_w, drag_x) = if state.page == Page::Home {
+        let icon_size = 32.0;
+        r.draw_app_icon(PAD, y + (btn_size - icon_size) / 2.0, icon_size);
+        (icon_size, 0.0)
+    } else {
+        let back_rect = Rect::new(PAD, y, btn_size, btn_size);
+        draw_header_button(r, hov, &mut state.hit_zones, back_rect, HitId::BackButton);
+        (btn_size, PAD + btn_size + 4.0)
+    };
+    state.header_drag_rect = Rect::new(drag_x, 0.0, right_rect.x - 8.0 - drag_x, y + 32.0);
+    let title_x = PAD + left_w + 8.0;
+    r.draw_text(state.page.title(), title_x, y, right_rect.x - title_x - 10.0, btn_size, TextStyle::Title, Align::Left, TEXT_PRIMARY);
 }
 
 fn draw_monitor_strip(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32, h: f32) {
@@ -205,7 +244,7 @@ fn draw_revert_banner(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32) {
         return;
     };
     let bw = w - PAD * 2.0;
-    let bh = 44.0;
+    let bh = REVERT_BANNER_H;
     r.fill_round_rect(PAD, y, bw, bh, 11.0, WARN_BG);
     r.stroke_round_rect(PAD, y, bw, bh, 11.0, 1.0, WARN_BORDER);
 
