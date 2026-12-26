@@ -256,6 +256,7 @@ unsafe extern "system" fn wnd_proc(
             WM_SIZE => {
                 let minimized = wparam.0 as u32 == SIZE_MINIMIZED;
                 if ctx.was_minimized && !minimized {
+                    ctx.state.collapse_advanced();
                     ctx.recenter_on_refresh = true;
                     unsafe {
                         let _ = PostMessageW(hwnd, WM_APP_DEFERRED_REFRESH, WPARAM(0), LPARAM(0));
@@ -481,6 +482,7 @@ unsafe extern "system" fn wnd_proc(
                 post = PostAction::StartCapture { resize };
             }
             ClickOutcome::Resize => post = PostAction::Resize { recenter: false },
+            ClickOutcome::ResizeCentered => post = PostAction::Resize { recenter: true },
             ClickOutcome::Repaint => {
                 if prev_revert != ctx.state.pending_revert.is_some()
                     || prev_err != ctx.state.error_text.is_some()

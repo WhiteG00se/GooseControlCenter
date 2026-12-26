@@ -236,6 +236,7 @@ pub fn minimize(hwnd: HWND, cell: &RefCell<WindowContext>) {
 }
 
 pub fn restore(hwnd: HWND, cell: &RefCell<WindowContext>) {
+    cell.borrow_mut().state.collapse_advanced();
     let was_iconic = unsafe { IsIconic(hwnd) }.as_bool();
     if !was_iconic {
         apply_resize_outside_borrow(hwnd, cell, true);

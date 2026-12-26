@@ -16,8 +16,10 @@ pub const CARD_GAP: f32 = 10.0;
 pub const ROW_GAP: f32 = 8.0;
 const ADVANCED_HEADER_H: f32 = 38.0;
 const REVERT_BANNER_H: f32 = 44.0;
-/// Mode, Brightness, HDR, VRR
-const DISPLAY_ROWS: usize = 4;
+/// Mode, Brightness
+const DISPLAY_ROWS: usize = 2;
+/// Scale, Color Depth, Color Format, Dynamic Range, HDR, VRR
+const ADVANCED_ROWS: usize = 6;
 
 pub fn compute_content_height(state: &AppState) -> f32 {
     let mut h = HEADER_BOTTOM;
@@ -54,7 +56,7 @@ pub fn card_height(rows: usize) -> f32 {
 
 fn advanced_card_height(expanded: bool) -> f32 {
     if expanded {
-        ADVANCED_HEADER_H + 4.0 + 4.0 * ROW_H + 3.0 * ROW_GAP + CARD_PAD
+        ADVANCED_HEADER_H + 4.0 + card_height(ADVANCED_ROWS) - CARD_PAD
     } else {
         ADVANCED_HEADER_H
     }
@@ -338,41 +340,6 @@ fn draw_main_card(
     } else {
         r.draw_text("DDC/CI unavailable", ctrl_x, ry, ctrl_w, ROW_H, TextStyle::Small, Align::Right, TEXT_MUTED);
     }
-    ry += ROW_H + ROW_GAP;
-
-    // Row 3: HDR
-    r.draw_text("HDR", cx, ry, label_w, ROW_H, TextStyle::Body, Align::Left, TEXT_PRIMARY);
-    let hdr_can_toggle = d.hdr.supported && !d.hdr.force_disabled;
-    let hdr_hint = if !d.hdr.supported {
-        "Not supported"
-    } else if d.hdr.force_disabled {
-        "Disabled by policy"
-    } else if d.hdr.enabled {
-        "On"
-    } else {
-        "Off"
-    };
-    draw_toggle_row(r, hov, &mut state.hit_zones, ctrl_x, ry, ctrl_w, hdr_hint, d.hdr.enabled, hdr_can_toggle, HitId::HdrToggle);
-    ry += ROW_H + ROW_GAP;
-
-    // Row 4: VRR
-    r.draw_text("VRR", cx, ry, label_w, ROW_H, TextStyle::Body, Align::Left, TEXT_PRIMARY);
-    let vrr_supported = d.vrr_supported == Some(true);
-    let vrr_on = vrr_supported && state.vrr.enabled();
-    let vrr_hint = match d.vrr_supported {
-        Some(false) => "Not supported / off on display",
-        None => "Not detected",
-        Some(true) => match (state.vrr.windows_vrr, state.vrr.gsync_enabled) {
-            (Some(true), Some(true)) => "On (Windows + G-SYNC)",
-            (Some(true), None) => "On (Windows)",
-            (None, Some(true)) => "On (G-SYNC)",
-            (Some(false), Some(true)) => "G-SYNC only",
-            (Some(true), Some(false)) => "Windows only",
-            (None, None) => "Default",
-            _ => "Off",
-        },
-    };
-    draw_toggle_row(r, hov, &mut state.hit_zones, ctrl_x, ry, ctrl_w, vrr_hint, vrr_on, vrr_supported, HitId::VrrToggle);
 
     open_anchor
 }
@@ -511,6 +478,41 @@ fn draw_advanced_card(
     } else {
         r.draw_text("Driver managed", rng_area.x, rng_area.y, rng_area.w, rng_area.h, TextStyle::Small, Align::Right, TEXT_MUTED);
     }
+    ry += ROW_H + ROW_GAP;
+
+    // Row 5: HDR
+    r.draw_text("HDR", cx, ry, label_w, ROW_H, TextStyle::Body, Align::Left, TEXT_PRIMARY);
+    let hdr_can_toggle = d.hdr.supported && !d.hdr.force_disabled;
+    let hdr_hint = if !d.hdr.supported {
+        "Not supported"
+    } else if d.hdr.force_disabled {
+        "Disabled by policy"
+    } else if d.hdr.enabled {
+        "On"
+    } else {
+        "Off"
+    };
+    draw_toggle_row(r, hov, &mut state.hit_zones, ctrl_x, ry, ctrl_w, hdr_hint, d.hdr.enabled, hdr_can_toggle, HitId::HdrToggle);
+    ry += ROW_H + ROW_GAP;
+
+    // Row 6: VRR
+    r.draw_text("VRR", cx, ry, label_w, ROW_H, TextStyle::Body, Align::Left, TEXT_PRIMARY);
+    let vrr_supported = d.vrr_supported == Some(true);
+    let vrr_on = vrr_supported && state.vrr.enabled();
+    let vrr_hint = match d.vrr_supported {
+        Some(false) => "Not supported / off on display",
+        None => "Not detected",
+        Some(true) => match (state.vrr.windows_vrr, state.vrr.gsync_enabled) {
+            (Some(true), Some(true)) => "On (Windows + G-SYNC)",
+            (Some(true), None) => "On (Windows)",
+            (None, Some(true)) => "On (G-SYNC)",
+            (Some(false), Some(true)) => "G-SYNC only",
+            (Some(true), Some(false)) => "Windows only",
+            (None, None) => "Default",
+            _ => "Off",
+        },
+    };
+    draw_toggle_row(r, hov, &mut state.hit_zones, ctrl_x, ry, ctrl_w, vrr_hint, vrr_on, vrr_supported, HitId::VrrToggle);
 
     open_anchor
 }

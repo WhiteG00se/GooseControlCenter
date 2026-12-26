@@ -360,12 +360,12 @@ impl AppState {
                 }
             }
             HitId::AdvancedToggle => {
-                self.advanced_expanded = !self.advanced_expanded;
-                if !self.advanced_expanded {
-                    self.open_dropdown = None;
-                    self.dropdown_scroll = 0;
+                if self.advanced_expanded {
+                    self.collapse_advanced();
+                } else {
+                    self.advanced_expanded = true;
                 }
-                return ClickOutcome::Resize;
+                return ClickOutcome::ResizeCentered;
             }
             HitId::DpiPill(pct) => self.apply_dpi(pct),
             HitId::BrightnessTrack => {
@@ -451,6 +451,12 @@ impl AppState {
         self.clear_error();
     }
 
+    pub fn collapse_advanced(&mut self) {
+        self.advanced_expanded = false;
+        self.open_dropdown = None;
+        self.dropdown_scroll = 0;
+    }
+
     pub fn change_settings(&mut self, next: Settings) {
         match self.settings.change_to(next) {
             Ok(()) => self.clear_error(),
@@ -464,6 +470,7 @@ pub enum ClickOutcome {
     None,
     Repaint,
     Resize,
+    ResizeCentered,
     StartDrag,
     Minimize,
     ApplyFocusMode,
