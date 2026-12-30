@@ -87,6 +87,7 @@ pub struct HitZone {
     pub enabled: bool,
 }
 
+/// The buttons on the right fill their whole rect, so they also work at the very edge of the screen.
 pub fn draw_header_button(
     r: &GlassRenderer,
     hovered_id: Option<HitId>,
@@ -96,18 +97,22 @@ pub fn draw_header_button(
     id: HitId,
 ) {
     let hovered = hovered_id == Some(id);
-    let bg = if active {
-        CTRL_ACTIVE_BG
+    if id == HitId::BackButton {
+        let bg = if hovered { CTRL_HOVER } else { CTRL_BG };
+        r.fill_round_rect(rect.x, rect.y, rect.w, rect.h, 7.0, bg);
     } else if hovered {
-        CTRL_HOVER
-    } else {
-        CTRL_BG
-    };
-    r.fill_round_rect(rect.x, rect.y, rect.w, rect.h, 7.0, bg);
+        r.fill_rect(rect.x, rect.y, rect.w, rect.h, CTRL_HOVER);
+    }
 
     let cx = rect.x + rect.w * 0.5;
     let cy = rect.y + rect.h * 0.5;
-    let col = if hovered || active { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let col = if active {
+        ACCENT
+    } else if hovered {
+        TEXT_PRIMARY
+    } else {
+        TEXT_SECONDARY
+    };
     let d = 4.5;
     match id {
         HitId::FocusButton => {

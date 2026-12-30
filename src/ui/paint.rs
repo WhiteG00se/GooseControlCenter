@@ -10,7 +10,10 @@ use super::widgets::{
 use crate::display::DisplayInfo;
 
 pub const PAD: f32 = 18.0;
-const HEADER_BOTTOM: f32 = PAD + 30.0 + 10.0;
+/// From the top edge of the window.
+const HEADER_H: f32 = 48.0;
+const HEADER_BUTTON_W: f32 = 46.0;
+const HEADER_BOTTOM: f32 = HEADER_H + 10.0;
 pub const CARD_PAD: f32 = 14.0;
 pub const CARD_GAP: f32 = 10.0;
 pub const ROW_GAP: f32 = 8.0;
@@ -75,7 +78,7 @@ pub fn paint(r: &GlassRenderer, state: &mut AppState, viewport_h: f32) -> Result
     r.fill_rect(0.0, 0.0, w, viewport_h, WINDOW_FROST_TOP);
     r.fill_rect(0.0, 0.0, w, 1.0, Rgba::new(255, 255, 255, 0.09));
 
-    draw_header(r, state, w, PAD);
+    draw_header(r, state, w);
 
     let body_top = HEADER_BOTTOM;
     let body_h = (viewport_h - body_top).max(1.0);
@@ -166,27 +169,27 @@ fn draw_display(r: &GlassRenderer, state: &mut AppState, w: f32, mut y: f32) -> 
     draw_advanced_card(r, state, &display, w, y, adv_h).or(main_anchor)
 }
 
-fn draw_header(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32) {
-    let btn_size = 28.0;
+fn draw_header(r: &GlassRenderer, state: &mut AppState, w: f32) {
     let hov = state.hovered;
-    let min_rect = Rect::new(w - PAD - btn_size, y, btn_size, btn_size);
+    let min_rect = Rect::new(w - HEADER_BUTTON_W, 0.0, HEADER_BUTTON_W, HEADER_H);
     draw_header_button(r, hov, &mut state.hit_zones, min_rect, false, HitId::MinimizeButton);
-    let focus_rect = Rect::new(min_rect.x - btn_size - 6.0, y, btn_size, btn_size);
+    let focus_rect = Rect { x: min_rect.x - HEADER_BUTTON_W, ..min_rect };
     // Lit while the window stays open.
     draw_header_button(r, hov, &mut state.hit_zones, focus_rect, !state.focus_mode, HitId::FocusButton);
 
     let (left_w, drag_x) = if state.page == Page::Home {
         let icon_size = 32.0;
-        r.draw_app_icon(PAD, y + (btn_size - icon_size) / 2.0, icon_size);
+        r.draw_app_icon(PAD, (HEADER_H - icon_size) / 2.0, icon_size);
         (icon_size, 0.0)
     } else {
-        let back_rect = Rect::new(PAD, y, btn_size, btn_size);
+        let btn_size = 28.0;
+        let back_rect = Rect::new(PAD, (HEADER_H - btn_size) / 2.0, btn_size, btn_size);
         draw_header_button(r, hov, &mut state.hit_zones, back_rect, false, HitId::BackButton);
         (btn_size, PAD + btn_size + 4.0)
     };
-    state.header_drag_rect = Rect::new(drag_x, 0.0, focus_rect.x - 8.0 - drag_x, y + 32.0);
+    state.header_drag_rect = Rect::new(drag_x, 0.0, focus_rect.x - 1.0 - drag_x, HEADER_H);
     let title_x = PAD + left_w + 8.0;
-    r.draw_text(state.page.title(), title_x, y, focus_rect.x - title_x - 10.0, btn_size, TextStyle::Title, Align::Left, TEXT_PRIMARY);
+    r.draw_text(state.page.title(), title_x, 0.0, focus_rect.x - title_x - 10.0, HEADER_H, TextStyle::Title, Align::Left, TEXT_PRIMARY);
 }
 
 fn draw_monitor_strip(r: &GlassRenderer, state: &mut AppState, w: f32, y: f32, h: f32) {
